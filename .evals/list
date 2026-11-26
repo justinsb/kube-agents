@@ -1,0 +1,31 @@
+#!/bin/sh
+cat <<'EOF'
+{
+  "tasks": [
+    {
+      "id": "kube-agents/gcp-smoke",
+      "spec": "kube-agents/gcp-smoke",
+      "image": "gcr.io/google.com/cloudsdktool/google-cloud-cli:slim",
+      "command": ["bash", ".evals/run-gcp-case.sh", "gcp-smoke"],
+      "timeoutSeconds": 600,
+      "paths": [".evals/**", "bench/**"],
+      "resources": [
+        {"type": "sandbox", "limits": {"cpu": "1", "memory": "2Gi"}},
+        {"type": "gcp-project"}
+      ]
+    },
+    {
+      "id": "kube-agents/chat-routing-own-cluster-namespaces",
+      "spec": "bench/tasks/chat-routing-own-cluster-namespaces/task.yaml",
+      "image": "ubuntu:24.04",
+      "command": ["bash", ".evals/run-kind-case.sh", "chat-routing-own-cluster-namespaces"],
+      "timeoutSeconds": 1800,
+      "paths": [".evals/**", "agents/**", "charts/**", "k8s-operator/**", "bench/**"],
+      "resources": [
+        {"type": "sandbox", "limits": {"cpu": "2", "memory": "4Gi"}},
+        {"type": "kind-cluster"}
+      ]
+    }
+  ]
+}
+EOF
