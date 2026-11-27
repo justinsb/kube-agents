@@ -9,23 +9,21 @@ write_result() {
   local passed="$1"
   local score="$2"
   local msg="$3"
-  python3 - "$CASE_ID" "$passed" "$score" "$msg" "${OUT_DIR}/results.json" <<'PY'
-import json, sys
-case_id, passed_s, score_s, msg, out_path = sys.argv[1:]
-doc = {
-    "schemaVersion": 1,
-    "samples": [
-        {
-            "id": case_id,
-            "passed": passed_s == "true",
-            "score": float(score_s),
-            "message": msg[:4000],
-        }
-    ],
+  local escaped_msg
+  escaped_msg="$(printf '%s' "${msg:0:4000}" | tr '\r\n' '  ' | sed 's/\\/\\\\/g; s/"/\\"/g')"
+  cat > "${OUT_DIR}/results.json" <<EOF
+{
+  "schemaVersion": 1,
+  "samples": [
+    {
+      "id": "${CASE_ID}",
+      "passed": ${passed},
+      "score": ${score},
+      "message": "${escaped_msg}"
+    }
+  ]
 }
-with open(out_path, "w") as f:
-    json.dump(doc, f, indent=2)
-PY
+EOF
 }
 
 if [ -z "${GOOGLE_CLOUD_PROJECT:-}" ]; then
