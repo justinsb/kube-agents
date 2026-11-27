@@ -105,7 +105,7 @@ for df_path in [
     out_lines = []
     for line in text.splitlines(keepends=True):
         out_lines.append(line)
-        if re.match(r"^\s*FROM\s+", line, re.IGNORECASE):
+        if re.match(r"^FROM\s+", line):
             lower = line.lower()
             if "scratch" in lower or "distroless" in lower:
                 out_lines.append(ca_block_noshell)
