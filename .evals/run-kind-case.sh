@@ -33,7 +33,8 @@ export PATH="/usr/local/bin:$HOME/.local/bin:$PATH"
 
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-  ca-certificates curl git openssh-client openssl python3 docker.io >/dev/null
+  ca-certificates curl git openssh-client openssl python3 docker.io docker-buildx >/dev/null
+export DOCKER_BUILDKIT=1
 
 # Wait for DinD sidecar
 for _ in $(seq 1 30); do
