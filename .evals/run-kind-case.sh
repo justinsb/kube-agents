@@ -70,6 +70,51 @@ fi
 export GEMINI_API_KEY="${GEMINI_API_KEY:-service-portal-placeholder}"
 export KIND_CLUSTER_NAME="kube-agents-eval"
 
+# Propagate the service portal interception CA into Docker builds (and the built
+# kind images) so nested containers trust TLS interception without disabling MITM.
+SERVICE_PORTAL_CA="/etc/service-portal/ca/tls.crt"
+if [ -f "${SERVICE_PORTAL_CA}" ]; then
+  cp "${SERVICE_PORTAL_CA}" .service-portal-ca.crt
+  cp "${SERVICE_PORTAL_CA}" k8s-operator/.service-portal-ca.crt
+  python3 - <<'PY'
+import pathlib, re
+
+ca_block_shell = (
+    "\nCOPY .service-portal-ca.crt /etc/ssl/certs/service-portal-ca.crt\n"
+    "RUN cat /etc/ssl/certs/service-portal-ca.crt >> /etc/ssl/certs/ca-certificates.crt 2>/dev/null || true\n"
+    "ENV SSL_CERT_FILE=/etc/ssl/certs/service-portal-ca.crt "
+    "REQUESTS_CA_BUNDLE=/etc/ssl/certs/service-portal-ca.crt "
+    "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/service-portal-ca.crt\n"
+)
+ca_block_noshell = (
+    "\nCOPY .service-portal-ca.crt /etc/ssl/certs/service-portal-ca.crt\n"
+    "ENV SSL_CERT_FILE=/etc/ssl/certs/service-portal-ca.crt "
+    "REQUESTS_CA_BUNDLE=/etc/ssl/certs/service-portal-ca.crt "
+    "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/service-portal-ca.crt\n"
+)
+
+for df_path in [
+    "deploy/docker/Dockerfile",
+    "deploy/sandbox/Dockerfile",
+    "k8s-operator/Dockerfile",
+]:
+    p = pathlib.Path(df_path)
+    if not p.exists():
+        continue
+    text = p.read_text()
+    out_lines = []
+    for line in text.splitlines(keepends=True):
+        out_lines.append(line)
+        if re.match(r"^\s*FROM\s+", line, re.IGNORECASE):
+            lower = line.lower()
+            if "scratch" in lower or "distroless" in lower:
+                out_lines.append(ca_block_noshell)
+            else:
+                out_lines.append(ca_block_shell)
+    p.write_text("".join(out_lines))
+PY
+fi
+
 cleanup() {
   kind delete cluster --name "${KIND_CLUSTER_NAME}" >/dev/null 2>&1 || true
 }
@@ -78,6 +123,28 @@ trap cleanup EXIT
 if ! ./hack/kind-up.sh >"${OUT_DIR}/kind-up.log" 2>&1; then
   write_result false 0.0 "hack/kind-up.sh failed: $(tail -n 30 "${OUT_DIR}/kind-up.log")"
   exit 0
+fi
+
+# Also mount the service portal CA into LiteLLM (prebuilt image) inside the kind cluster
+if [ -f "${SERVICE_PORTAL_CA}" ]; then
+  kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system create configmap service-portal-ca \
+    --from-file=service-portal-ca.crt="${SERVICE_PORTAL_CA}" --dry-run=client -o yaml | \
+    kubectl --context "kind-${KIND_CLUSTER_NAME}" apply -f - >/dev/null
+  for deploy in $(kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system get deploy -o name | grep -i litellm || true); do
+    kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system patch "${deploy}" --type=strategic -p '{
+      "spec":{"template":{"spec":{
+        "volumes":[{"name":"service-portal-ca","configMap":{"name":"service-portal-ca"}}],
+        "containers":[{"name":"litellm",
+          "env":[
+            {"name":"SSL_CERT_FILE","value":"/etc/service-portal/service-portal-ca.crt"},
+            {"name":"REQUESTS_CA_BUNDLE","value":"/etc/service-portal/service-portal-ca.crt"}
+          ],
+          "volumeMounts":[{"name":"service-portal-ca","mountPath":"/etc/service-portal","readOnly":true}]
+        }]
+      }}}
+    }' >/dev/null 2>&1 || true
+    kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system rollout status "${deploy}" --timeout=120s >/dev/null 2>&1 || true
+  done
 fi
 
 API_SERVER_KEY="$(kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system get secret platform-agent-secrets -o go-template='{{index .data "API_SERVER_KEY" | base64decode}}')"
