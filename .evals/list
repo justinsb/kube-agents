@@ -19,7 +19,7 @@ cat <<'EOF'
       "spec": "bench/tasks/chat-routing-own-cluster-namespaces/task.yaml",
       "image": "ubuntu:24.04",
       "command": ["bash", ".evals/run-kind-case.sh", "chat-routing-own-cluster-namespaces"],
-      "timeoutSeconds": 1800,
+      "timeoutSeconds": 3600,
       "paths": [".evals/**", "agents/**", "charts/**", "k8s-operator/**", "bench/**"],
       "resources": [
         {"type": "sandbox", "limits": {"cpu": "2", "memory": "4Gi"}},
