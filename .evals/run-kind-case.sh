@@ -9,20 +9,112 @@ write_result() {
   local passed="$1"
   local score="$2"
   local msg="$3"
-  python3 - "$CASE_ID" "$passed" "$score" "$msg" "${OUT_DIR}/results.json" <<'PY'
-import json, sys
-case_id, passed_s, score_s, msg, out_path = sys.argv[1:]
-doc = {
-    "schemaVersion": 1,
-    "samples": [
-        {
-            "id": case_id,
-            "passed": passed_s == "true",
-            "score": float(score_s),
-            "message": msg[:4000],
-        }
-    ],
+  local latency_s="${4:-}"
+  python3 - "$CASE_ID" "$passed" "$score" "$msg" "${OUT_DIR}/results.json" "${OUT_DIR}" "${latency_s}" <<'PY'
+import glob, json, os, pathlib, re, sys
+
+case_id, passed_s, score_s, msg, out_path, out_dir, latency_s = sys.argv[1:]
+
+# 1. Read prompt from task.yaml if available
+task_yaml_path = pathlib.Path(f"bench/tasks/{case_id}/task.yaml")
+prompt_text = ""
+if task_yaml_path.exists():
+    raw = task_yaml_path.read_text(errors="replace")
+    m = re.search(r"^prompt:\s*(?:>-\s*\n|\|\s*\n)?(.*?)(?=\n[a-zA-Z_]+:|\Z)", raw, re.MULTILINE | re.DOTALL)
+    if m:
+        prompt_text = " ".join(line.strip() for line in m.group(1).splitlines() if line.strip())
+
+transcript = []
+if prompt_text:
+    transcript.append({"kind": "user", "content": prompt_text})
+
+# 2. Extract structured agent output & trajectory from devops-bench results if present
+agent_output = ""
+input_tokens = 0
+output_tokens = 0
+result_files = sorted(
+    glob.glob("bench/results/**/*.json", recursive=True),
+    key=lambda p: os.path.getmtime(p),
+    reverse=True,
+)
+for rf in result_files[:10]:
+    try:
+        data = json.loads(pathlib.Path(rf).read_text(errors="replace"))
+    except Exception:
+        continue
+    records = data if isinstance(data, list) else [data]
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        # Extract trajectory / tool calls
+        traj = rec.get("trajectory") or (rec.get("agent_result") or {}).get("trajectory") or []
+        if isinstance(traj, list):
+            for step in traj:
+                if not isinstance(step, dict):
+                    continue
+                name = step.get("name") or step.get("tool") or "tool"
+                args = step.get("args") or step.get("input") or ""
+                res = step.get("result") or step.get("output") or ""
+                status = step.get("status") or ""
+                content = f"{name}({json.dumps(args) if not isinstance(args, str) else args})"
+                if status:
+                    content += f" [{status}]"
+                if res:
+                    res_str = res if isinstance(res, str) else json.dumps(res, indent=2)
+                    content += f"\n{res_str[:8000]}"
+                transcript.append({"kind": "tool", "content": content})
+        out_val = rec.get("output") or (rec.get("agent_result") or {}).get("output") or ""
+        if isinstance(out_val, str) and out_val.strip() and not agent_output:
+            agent_output = out_val.strip()
+        usage = rec.get("token_usage") or rec.get("usage") or {}
+        if isinstance(usage, dict):
+            input_tokens = int(usage.get("input_tokens") or usage.get("prompt_tokens") or input_tokens or 0)
+            output_tokens = int(usage.get("output_tokens") or usage.get("completion_tokens") or output_tokens or 0)
+        verifs = rec.get("verifications") or rec.get("verification_results") or []
+        if isinstance(verifs, list) and verifs:
+            transcript.append({"kind": "info", "content": "Verification results:\n" + json.dumps(verifs, indent=2)[:8000]})
+    if agent_output or len(transcript) > 1:
+        break
+
+if agent_output:
+    transcript.append({"kind": "assistant", "content": agent_output})
+
+# 3. Always attach devops-bench log and kind-up tail so full run details are visible
+bench_log = pathlib.Path(out_dir) / "bench.log"
+if bench_log.exists():
+    text = bench_log.read_text(errors="replace").strip()
+    if text:
+        transcript.append({"kind": "info", "content": f"=== devops-bench log ===\n{text[-24000:]}"})
+
+kind_log = pathlib.Path(out_dir) / "kind-up.log"
+if kind_log.exists():
+    text = kind_log.read_text(errors="replace").strip()
+    if text:
+        transcript.append({"kind": "info", "content": f"=== hack/kind-up.sh log (tail) ===\n{text[-12000:]}"})
+
+sample = {
+    "id": case_id,
+    "passed": passed_s == "true",
+    "score": float(score_s),
+    "message": msg[:4000],
 }
+if prompt_text:
+    sample["input"] = prompt_text
+if agent_output:
+    sample["output"] = agent_output[:16000]
+if latency_s:
+    try:
+        sample["latencySeconds"] = round(float(latency_s), 2)
+    except ValueError:
+        pass
+if input_tokens > 0:
+    sample["inputTokens"] = input_tokens
+if output_tokens > 0:
+    sample["outputTokens"] = output_tokens
+if transcript:
+    sample["transcript"] = transcript
+
+doc = {"schemaVersion": 1, "samples": [sample]}
 with open(out_path, "w") as f:
     json.dump(doc, f, indent=2)
 PY
@@ -173,8 +265,9 @@ export BENCH_TF_ROOT="./tf"
 export PROJECT_ID="${GOOGLE_CLOUD_PROJECT:-kind}"
 export CLUSTER_NAME="kind"
 
+BENCH_START_SECS="${SECONDS}"
 if (cd bench && uv sync && uv run devops-bench "./tasks/${CASE_ID}" --agent-type kubeagents) >"${OUT_DIR}/bench.log" 2>&1; then
-  write_result true 1.0 "devops-bench ${CASE_ID} passed"
+  write_result true 1.0 "devops-bench ${CASE_ID} passed" "$((SECONDS - BENCH_START_SECS))"
 else
-  write_result false 0.0 "devops-bench ${CASE_ID} failed: $(tail -n 30 "${OUT_DIR}/bench.log")"
+  write_result false 0.0 "devops-bench ${CASE_ID} failed: $(tail -n 30 "${OUT_DIR}/bench.log")" "$((SECONDS - BENCH_START_SECS))"
 fi
