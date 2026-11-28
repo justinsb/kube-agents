@@ -139,8 +139,10 @@ if ! ./hack/kind-up.sh >"${OUT_DIR}/kind-up.log" 2>&1; then
   exit 0
 fi
 
-# Also mount the service portal CA into LiteLLM (prebuilt image) inside the kind cluster
+# Also mount the service portal CA into LiteLLM (prebuilt image) inside the kind cluster,
+# and remove litellm-policy inside kind so LiteLLM can reach the service portal node IP (10.x.x.x:443).
 if [ -f "${SERVICE_PORTAL_CA}" ]; then
+  kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system delete networkpolicy litellm-policy --ignore-not-found >/dev/null 2>&1 || true
   kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system create configmap service-portal-ca \
     --from-file=service-portal-ca.crt="${SERVICE_PORTAL_CA}" --dry-run=client -o yaml | \
     kubectl --context "kind-${KIND_CLUSTER_NAME}" apply -f - >/dev/null
