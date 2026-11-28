@@ -76,6 +76,7 @@ SERVICE_PORTAL_CA="/etc/service-portal/ca/tls.crt"
 if [ -f "${SERVICE_PORTAL_CA}" ]; then
   cp "${SERVICE_PORTAL_CA}" .service-portal-ca.crt
   cp "${SERVICE_PORTAL_CA}" k8s-operator/.service-portal-ca.crt
+  cp "${SERVICE_PORTAL_CA}" a2a/.service-portal-ca.crt
   python3 - <<'PY'
 import pathlib, re
 
@@ -97,6 +98,7 @@ for df_path in [
     "deploy/docker/Dockerfile",
     "deploy/sandbox/Dockerfile",
     "k8s-operator/Dockerfile",
+    "a2a/Dockerfile.hermes-bridge",
 ]:
     p = pathlib.Path(df_path)
     if not p.exists():

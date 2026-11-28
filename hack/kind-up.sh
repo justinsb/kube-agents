@@ -70,18 +70,21 @@ docker build --platform "${PLATFORM}" --build-arg KUBE_AGENTS_VERSION="${TAG}" -
   --target credential-proxy -t "${PROXY_IMAGE}" -f "${REPO_ROOT}/deploy/docker/Dockerfile" "${REPO_ROOT}"
 docker build --platform "${PLATFORM}" -t "${SANDBOX_IMAGE}" -f "${REPO_ROOT}/deploy/sandbox/Dockerfile" "${REPO_ROOT}"
 docker build --platform "${PLATFORM}" --build-arg VERSION="${TAG}" -t "${OPERATOR_IMAGE}" "${REPO_ROOT}/k8s-operator"
+BRIDGE_IMAGE="kind.local/hermes-bridge:${TAG}"
+docker build --platform "${PLATFORM}" --build-arg PLATFORM_AGENT_IMAGE="${AGENT_IMAGE}" \
+  -t "${BRIDGE_IMAGE}" -f "${REPO_ROOT}/a2a/Dockerfile.hermes-bridge" "${REPO_ROOT}/a2a"
 
 # Deploy under tags derived from the image layers, so a changed image gets a
 # new tag and its workload rolls, and an unchanged one does not. (The image ID
 # changes on every build, the layers do not.) The operator derives the
-# credential-proxy image from the agent image's tag, so those two share one
-# tag built from both.
+# credential-proxy and hermes-bridge images from the agent image's tag.
 image_id() { docker image inspect --format '{{join .RootFS.Layers ","}}' "$1" | openssl dgst -sha256 | cut -d' ' -f2 | cut -c1-12; }
 AGENT_TAG="kind-$(image_id "${AGENT_IMAGE}")$(image_id "${PROXY_IMAGE}")"
 SANDBOX_TAG="kind-$(image_id "${SANDBOX_IMAGE}")"
 OPERATOR_TAG="kind-$(image_id "${OPERATOR_IMAGE}")"
 docker tag "${AGENT_IMAGE}" "kind.local/platform-agent:${AGENT_TAG}"
 docker tag "${PROXY_IMAGE}" "kind.local/credential-proxy:${AGENT_TAG}"
+docker tag "${BRIDGE_IMAGE}" "kind.local/hermes-bridge:${AGENT_TAG}"
 docker tag "${SANDBOX_IMAGE}" "kind.local/agent-sandbox:${SANDBOX_TAG}"
 docker tag "${OPERATOR_IMAGE}" "kind.local/k8s-operator:${OPERATOR_TAG}"
 
@@ -92,7 +95,7 @@ if ! grep -qx "${CLUSTER_NAME}" <<<"$(kind get clusters 2>/dev/null)"; then
 fi
 log "loading images"
 kind load docker-image --name "${CLUSTER_NAME}" "kind.local/platform-agent:${AGENT_TAG}" "kind.local/credential-proxy:${AGENT_TAG}" \
-  "kind.local/agent-sandbox:${SANDBOX_TAG}" "kind.local/k8s-operator:${OPERATOR_TAG}"
+  "kind.local/hermes-bridge:${AGENT_TAG}" "kind.local/agent-sandbox:${SANDBOX_TAG}" "kind.local/k8s-operator:${OPERATOR_TAG}"
 
 # ─── Credentials: keep what an earlier run generated ─────────────────────────
 existing_key() { kubectl --context "${CONTEXT}" -n "${NAMESPACE}" get secret platform-agent-secrets -o "go-template={{index .data \"$1\" | base64decode}}" 2>/dev/null || true; }
