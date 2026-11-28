@@ -120,6 +120,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Pre-create the kind cluster and trust the service portal CA inside the kind
+# node's containerd so public image pulls (litellm, nats, fluent-bit, etc.)
+# succeed through service portal TLS interception. hack/kind-up.sh reuses the
+# existing cluster automatically.
+if [ -f "${SERVICE_PORTAL_CA}" ]; then
+  if ! grep -qx "${KIND_CLUSTER_NAME}" <<<"$(kind get clusters 2>/dev/null || true)"; then
+    kind create cluster --name "${KIND_CLUSTER_NAME}" --wait 120s >"${OUT_DIR}/kind-create.log" 2>&1
+  fi
+  docker cp "${SERVICE_PORTAL_CA}" "${KIND_CLUSTER_NAME}-control-plane:/usr/local/share/ca-certificates/service-portal.crt"
+  docker exec "${KIND_CLUSTER_NAME}-control-plane" sh -c "update-ca-certificates && systemctl restart containerd" >/dev/null
+fi
+
 if ! ./hack/kind-up.sh >"${OUT_DIR}/kind-up.log" 2>&1; then
   write_result false 0.0 "hack/kind-up.sh failed: $(tail -n 30 "${OUT_DIR}/kind-up.log")"
   exit 0
