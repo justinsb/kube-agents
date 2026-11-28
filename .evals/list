@@ -1,7 +1,8 @@
 #!/bin/sh
+set -eu
+
+printf '{\n  "tasks": [\n'
 cat <<'EOF'
-{
-  "tasks": [
     {
       "id": "kube-agents/gcp-smoke",
       "spec": "kube-agents/gcp-smoke",
@@ -13,12 +14,20 @@ cat <<'EOF'
         {"type": "sandbox", "limits": {"cpu": "1", "memory": "2Gi"}},
         {"type": "gcp-project"}
       ]
-    },
-    {
-      "id": "kube-agents/chat-routing-own-cluster-namespaces",
-      "spec": "bench/tasks/chat-routing-own-cluster-namespaces/task.yaml",
+    }
+EOF
+
+for task_yaml in bench/tasks/*/task.yaml; do
+  [ -f "$task_yaml" ] || continue
+  if grep -qE '^[[:space:]]*deployer:[[:space:]]*"?noop"?([[:space:]]|#|$)' "$task_yaml"; then
+    case_dir="${task_yaml%/task.yaml}"
+    case_id="${case_dir#bench/tasks/}"
+    cat <<EOF
+    ,{
+      "id": "kube-agents/${case_id}",
+      "spec": "bench/tasks/${case_id}/task.yaml",
       "image": "ubuntu:24.04",
-      "command": ["bash", ".evals/run-kind-case.sh", "chat-routing-own-cluster-namespaces"],
+      "command": ["bash", ".evals/run-kind-case.sh", "${case_id}"],
       "timeoutSeconds": 3600,
       "paths": [".evals/**", "agents/**", "charts/**", "k8s-operator/**", "bench/**"],
       "resources": [
@@ -26,6 +35,8 @@ cat <<'EOF'
         {"type": "kind-cluster"}
       ]
     }
-  ]
-}
 EOF
+  fi
+done
+
+printf '  ]\n}\n'
