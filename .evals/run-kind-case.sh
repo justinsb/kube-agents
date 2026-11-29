@@ -309,7 +309,7 @@ fi
 # Pull prebuilt images from EVAL_IMAGE_REGISTRY when available so we skip docker build.
 SKIP_BUILD=0
 if [ -n "${EVAL_IMAGE_REGISTRY:-}" ]; then
-  COMMIT="$(git rev-parse HEAD 2>/dev/null || true)"
+  COMMIT="$(git -c safe.directory='*' rev-parse HEAD 2>/dev/null || true)"
   if [ -n "${COMMIT}" ]; then
     ALL_PULLED=1
     for name in platform-agent credential-proxy agent-sandbox k8s-operator hermes-bridge; do

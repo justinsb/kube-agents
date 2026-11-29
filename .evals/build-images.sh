@@ -65,7 +65,7 @@ for df_path in [
 PY
 fi
 
-COMMIT="$(git rev-parse HEAD)"
+COMMIT="$(git -c safe.directory='*' rev-parse HEAD)"
 PLATFORM="linux/$(docker version --format '{{.Server.Arch}}')"
 HERMES_AGENT_TAG="$(sed -n 's/^HERMES_AGENT_TAG=//p' tags.env)"
 TAG="kind-local"
