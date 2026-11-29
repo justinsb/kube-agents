@@ -148,11 +148,12 @@ if passed and not found_result_record:
 if agent_output:
     transcript.append({"kind": "assistant", "content": agent_output})
 
-# 3. Always attach devops-bench log, litellm logs, pod logs, and kind-up tail so full run details are visible
+# 3. Always attach devops-bench log, pods status, gateway logs, litellm logs, and kind-up tail
 for title, filename, limit in [
     ("=== devops-bench log ===", "bench.log", 24000),
+    ("=== kubeagents-system pods ===", "pods.txt", 8000),
+    ("=== platform-agent-gateway logs ===", "gateway-logs.txt", 24000),
     ("=== litellm logs ===", "litellm-logs.txt", 16000),
-    ("=== kubeagents-system pod logs ===", "pod-logs.txt", 16000),
     ("=== hack/kind-up.sh log (tail) ===", "kind-up.log", 12000),
 ]:
     log_path = pathlib.Path(out_dir) / filename
@@ -191,20 +192,28 @@ PY
 
 collect_pod_logs() {
   local ctx="kind-${KIND_CLUSTER_NAME}"
+  mkdir -p "${OUT_DIR}/logs"
+  {
+    kubectl --context "${ctx}" -n kubeagents-system get pods -o wide 2>&1 || true
+  } >"${OUT_DIR}/pods.txt" 2>&1 || true
+  {
+    for pod in $(kubectl --context "${ctx}" -n kubeagents-system get pods -o name 2>/dev/null | grep platform-agent-gateway || true); do
+      echo "--- containers in ${pod} ---"
+      kubectl --context "${ctx}" -n kubeagents-system get "${pod}" -o jsonpath='{range .spec.containers[*]}{.name}{" "}{end}{"\n"}' 2>&1 || true
+      for ctr in $(kubectl --context "${ctx}" -n kubeagents-system get "${pod}" -o jsonpath='{range .spec.containers[*]}{.name}{"\n"}{end}' 2>/dev/null || true); do
+        echo "--- logs: ${pod} container=${ctr} ---"
+        kubectl --context "${ctx}" -n kubeagents-system logs "${pod}" -c "${ctr}" --tail=250 2>&1 || true
+      done
+    done
+  } >"${OUT_DIR}/gateway-logs.txt" 2>&1 || true
   {
     for pod in $(kubectl --context "${ctx}" -n kubeagents-system get pods -l app=litellm -o name 2>/dev/null || true); do
       echo "--- logs: ${pod} ---"
       kubectl --context "${ctx}" -n kubeagents-system logs "${pod}" --all-containers --tail=200 2>&1 || true
     done
   } >"${OUT_DIR}/litellm-logs.txt" 2>&1 || true
-  {
-    echo "--- pods in kubeagents-system ---"
-    kubectl --context "${ctx}" -n kubeagents-system get pods -o wide 2>&1 || true
-    for pod in $(kubectl --context "${ctx}" -n kubeagents-system get pods -o name 2>/dev/null || true); do
-      echo "--- logs: ${pod} ---"
-      kubectl --context "${ctx}" -n kubeagents-system logs "${pod}" --all-containers --tail=80 2>&1 || true
-    done
-  } >"${OUT_DIR}/pod-logs.txt" 2>&1 || true
+  cp -f "${OUT_DIR}/pods.txt" "${OUT_DIR}/gateway-logs.txt" "${OUT_DIR}/litellm-logs.txt" \
+    "${OUT_DIR}/bench.log" "${OUT_DIR}/kind-up.log" "${OUT_DIR}/logs/" 2>/dev/null || true
 }
 
 export DEBIAN_FRONTEND=noninteractive
