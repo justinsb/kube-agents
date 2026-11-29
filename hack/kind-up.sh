@@ -92,7 +92,7 @@ OPERATOR_TAG="kind-$(image_id "${OPERATOR_IMAGE}")"
 docker tag "${AGENT_IMAGE}" "kind.local/platform-agent:${AGENT_TAG}"
 docker tag "${PROXY_IMAGE}" "kind.local/credential-proxy:${AGENT_TAG}"
 docker tag "${BRIDGE_IMAGE}" "kind.local/hermes-bridge:${AGENT_TAG}"
-docker tag "${KUBE_PROXY_IMAGE}" "kind.local/kube-proxy:${AGENT_TAG}"
+docker tag "${KUBE_PROXY_IMAGE}" "kind.local/kube-proxy:${OPERATOR_TAG}"
 docker tag "${SANDBOX_IMAGE}" "kind.local/agent-sandbox:${SANDBOX_TAG}"
 docker tag "${OPERATOR_IMAGE}" "kind.local/k8s-operator:${OPERATOR_TAG}"
 
@@ -103,7 +103,7 @@ if ! grep -qx "${CLUSTER_NAME}" <<<"$(kind get clusters 2>/dev/null)"; then
 fi
 log "loading images"
 kind load docker-image --name "${CLUSTER_NAME}" "kind.local/platform-agent:${AGENT_TAG}" "kind.local/credential-proxy:${AGENT_TAG}" \
-  "kind.local/hermes-bridge:${AGENT_TAG}" "kind.local/kube-proxy:${AGENT_TAG}" "kind.local/agent-sandbox:${SANDBOX_TAG}" "kind.local/k8s-operator:${OPERATOR_TAG}"
+  "kind.local/hermes-bridge:${AGENT_TAG}" "kind.local/kube-proxy:${OPERATOR_TAG}" "kind.local/agent-sandbox:${SANDBOX_TAG}" "kind.local/k8s-operator:${OPERATOR_TAG}"
 
 # ─── Credentials: keep what an earlier run generated ─────────────────────────
 existing_key() { kubectl --context "${CONTEXT}" -n "${NAMESPACE}" get secret platform-agent-secrets -o "go-template={{index .data \"$1\" | base64decode}}" 2>/dev/null || true; }
