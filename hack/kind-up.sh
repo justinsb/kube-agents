@@ -152,7 +152,7 @@ helm --kube-context "${CONTEXT}" upgrade --install kube-agents "${REPO_ROOT}/cha
 # The agent container requests 2Gi by default and the chart has no value for
 # spec.deployment.resources yet.
 kubectl --context "${CONTEXT}" -n "${NAMESPACE}" patch platformagent platform-agent --type merge \
-  -p '{"spec":{"deployment":{"resources":{"requests":{"cpu":"250m","memory":"768Mi"},"limits":{"memory":"4Gi"}}}}}' >/dev/null
+  -p '{"spec":{"deployment":{"resources":{"requests":{"cpu":"250m","memory":"2Gi"},"limits":{"memory":"4Gi"}}}}}' >/dev/null
 
 # ─── Wait for what the operator renders ──────────────────────────────────────
 # The operator applies the CR a little after helm returns, so wait for the
