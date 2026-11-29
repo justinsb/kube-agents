@@ -45,6 +45,7 @@ ca_block_noshell = (
 for df_path in [
     "deploy/docker/Dockerfile",
     "deploy/sandbox/Dockerfile",
+    "deploy/kube-proxy/Dockerfile",
     "k8s-operator/Dockerfile",
     "a2a/Dockerfile.hermes-bridge",
 ]:
@@ -79,9 +80,11 @@ docker build --platform "${PLATFORM}" -t "kind.local/agent-sandbox:${TAG}" -f de
 docker build --platform "${PLATFORM}" --build-arg VERSION="${TAG}" -t "kind.local/k8s-operator:${TAG}" k8s-operator
 docker build --platform "${PLATFORM}" --build-arg PLATFORM_AGENT_IMAGE="kind.local/platform-agent:${TAG}" \
   -t "kind.local/hermes-bridge:${TAG}" -f a2a/Dockerfile.hermes-bridge a2a
+docker build --platform "${PLATFORM}" --build-arg KUBE_AGENTS_VERSION="${TAG}" \
+  -t "kind.local/kube-proxy:${TAG}" -f deploy/kube-proxy/Dockerfile .
 
 echo "==> Pushing prebuilt images to ${EVAL_IMAGE_REGISTRY}"
-for name in platform-agent credential-proxy agent-sandbox k8s-operator hermes-bridge; do
+for name in platform-agent credential-proxy agent-sandbox k8s-operator hermes-bridge kube-proxy; do
   dest="${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:${COMMIT}"
   docker tag "kind.local/${name}:${TAG}" "${dest}"
   docker push "${dest}"
