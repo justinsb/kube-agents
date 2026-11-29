@@ -380,9 +380,23 @@ if [ -f "${SERVICE_PORTAL_CA}" ]; then
   done
 fi
 
-# Wait for platform-agent-gateway to be Ready before invoking devops-bench (avoids port 8643 startup race).
-echo "==> [t=${SECONDS}s] waiting for platform-agent-gateway" >>"${OUT_DIR}/kind-up.log"
-kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system rollout status deploy/platform-agent-gateway --timeout=180s >>"${OUT_DIR}/kind-up.log" 2>&1 || true
+# Wait for k8s-operator to finish any follow-on rollout of platform-agent-gateway
+# triggered after litellm restarts and exposes /v1/models, and wait until only
+# one Ready gateway pod exists so devops-bench never hits a terminating pod.
+echo "==> [t=${SECONDS}s] waiting for platform-agent-gateway to settle" >>"${OUT_DIR}/kind-up.log"
+sleep 30
+for _ in $(seq 1 30); do
+  kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system rollout status deploy/platform-agent-gateway --timeout=300s >>"${OUT_DIR}/kind-up.log" 2>&1 || true
+  GW_PODS="$(kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system get pods -o name | grep platform-agent-gateway | wc -l | tr -d ' ')"
+  if [ "${GW_PODS}" = "1" ]; then
+    sleep 15
+    GW_PODS_AFTER="$(kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system get pods -o name | grep platform-agent-gateway | wc -l | tr -d ' ')"
+    if [ "${GW_PODS_AFTER}" = "1" ]; then
+      break
+    fi
+  fi
+  sleep 5
+done
 echo "==> [t=${SECONDS}s] starting devops-bench" >>"${OUT_DIR}/kind-up.log"
 
 API_SERVER_KEY="$(kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system get secret platform-agent-secrets -o go-template='{{index .data "API_SERVER_KEY" | base64decode}}')"
