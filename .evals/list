@@ -1,8 +1,21 @@
 #!/bin/sh
 set -eu
 
-printf '{\n  "tasks": [\n'
 cat <<'EOF'
+{
+  "prebuilds": {
+    "kube-agents-images": {
+      "image": "ubuntu:24.04",
+      "command": ["bash", ".evals/build-images.sh"],
+      "timeoutSeconds": 2400,
+      "paths": [".evals/**", "agents/**", "charts/**", "k8s-operator/**", "a2a/**", "deploy/**", "tags.env"],
+      "resources": [
+        {"type": "sandbox", "limits": {"cpu": "2", "memory": "4Gi"}},
+        {"type": "kind-cluster"}
+      ]
+    }
+  },
+  "tasks": [
     {
       "id": "kube-agents/gcp-smoke",
       "spec": "kube-agents/gcp-smoke",
@@ -28,6 +41,7 @@ for task_yaml in bench/tasks/*/task.yaml; do
       "spec": "bench/tasks/${case_id}/task.yaml",
       "image": "ubuntu:24.04",
       "command": ["bash", ".evals/run-kind-case.sh", "${case_id}"],
+      "prebuild": "kube-agents-images",
       "timeoutSeconds": 3600,
       "paths": [".evals/**", "agents/**", "charts/**", "k8s-operator/**", "bench/**"],
       "resources": [

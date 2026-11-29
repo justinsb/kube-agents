@@ -306,7 +306,28 @@ if [ -f "${SERVICE_PORTAL_CA}" ]; then
   docker exec "${KIND_CLUSTER_NAME}-control-plane" sh -c "update-ca-certificates && systemctl restart containerd" >/dev/null
 fi
 
-if ! ./hack/kind-up.sh >"${OUT_DIR}/kind-up.log" 2>&1; then
+# Pull prebuilt images from EVAL_IMAGE_REGISTRY when available so we skip docker build.
+SKIP_BUILD=0
+if [ -n "${EVAL_IMAGE_REGISTRY:-}" ]; then
+  COMMIT="$(git rev-parse HEAD 2>/dev/null || true)"
+  if [ -n "${COMMIT}" ]; then
+    ALL_PULLED=1
+    for name in platform-agent credential-proxy agent-sandbox k8s-operator hermes-bridge; do
+      src="${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:${COMMIT}"
+      if docker pull "${src}" >>"${OUT_DIR}/kind-up.log" 2>&1; then
+        docker tag "${src}" "kind.local/${name}:kind-local"
+      else
+        ALL_PULLED=0
+        break
+      fi
+    done
+    if [ "${ALL_PULLED}" = "1" ]; then
+      SKIP_BUILD=1
+    fi
+  fi
+fi
+
+if ! SKIP_BUILD="${SKIP_BUILD}" ./hack/kind-up.sh >>"${OUT_DIR}/kind-up.log" 2>&1; then
   collect_pod_logs
   write_result false 0.0 "hack/kind-up.sh failed: $(tail -n 30 "${OUT_DIR}/kind-up.log")"
   exit 0
@@ -335,6 +356,10 @@ if [ -f "${SERVICE_PORTAL_CA}" ]; then
     kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system rollout status "${deploy}" --timeout=120s >/dev/null 2>&1 || true
   done
 fi
+
+# Wait for platform-agent-gateway to be Ready before invoking devops-bench (avoids port 8643 startup race).
+kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system rollout status deploy/platform-agent-gateway --timeout=180s >>"${OUT_DIR}/kind-up.log" 2>&1 || true
+kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system wait --for=condition=Ready pod -l app.kubernetes.io/component=gateway --timeout=180s >>"${OUT_DIR}/kind-up.log" 2>&1 || true
 
 API_SERVER_KEY="$(kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system get secret platform-agent-secrets -o go-template='{{index .data "API_SERVER_KEY" | base64decode}}')"
 export AGENT_CLUSTER_CONTEXT="kind-${KIND_CLUSTER_NAME}"
