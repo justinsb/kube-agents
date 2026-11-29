@@ -62,6 +62,7 @@ docker info >/dev/null 2>&1 || die "the Docker daemon is not reachable"
 
 # ─── Images (the published ones are linux/amd64 only; build for the daemon) ──
 BRIDGE_IMAGE="kind.local/hermes-bridge:${TAG}"
+KUBE_PROXY_IMAGE="kind.local/kube-proxy:${TAG}"
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
   PLATFORM="linux/$(docker version --format '{{.Server.Arch}}')"
   HERMES_AGENT_TAG="$(sed -n 's/^HERMES_AGENT_TAG=//p' "${REPO_ROOT}/tags.env")"
@@ -74,6 +75,8 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
   docker build --platform "${PLATFORM}" --build-arg VERSION="${TAG}" -t "${OPERATOR_IMAGE}" "${REPO_ROOT}/k8s-operator"
   docker build --platform "${PLATFORM}" --build-arg PLATFORM_AGENT_IMAGE="${AGENT_IMAGE}" \
     -t "${BRIDGE_IMAGE}" -f "${REPO_ROOT}/a2a/Dockerfile.hermes-bridge" "${REPO_ROOT}/a2a"
+  docker build --platform "${PLATFORM}" --build-arg KUBE_AGENTS_VERSION="${TAG}" \
+    -t "${KUBE_PROXY_IMAGE}" -f "${REPO_ROOT}/deploy/kube-proxy/Dockerfile" "${REPO_ROOT}"
 else
   log "SKIP_BUILD=1: using prebuilt images already loaded in Docker daemon"
 fi
@@ -89,6 +92,7 @@ OPERATOR_TAG="kind-$(image_id "${OPERATOR_IMAGE}")"
 docker tag "${AGENT_IMAGE}" "kind.local/platform-agent:${AGENT_TAG}"
 docker tag "${PROXY_IMAGE}" "kind.local/credential-proxy:${AGENT_TAG}"
 docker tag "${BRIDGE_IMAGE}" "kind.local/hermes-bridge:${AGENT_TAG}"
+docker tag "${KUBE_PROXY_IMAGE}" "kind.local/kube-proxy:${AGENT_TAG}"
 docker tag "${SANDBOX_IMAGE}" "kind.local/agent-sandbox:${SANDBOX_TAG}"
 docker tag "${OPERATOR_IMAGE}" "kind.local/k8s-operator:${OPERATOR_TAG}"
 
@@ -99,7 +103,7 @@ if ! grep -qx "${CLUSTER_NAME}" <<<"$(kind get clusters 2>/dev/null)"; then
 fi
 log "loading images"
 kind load docker-image --name "${CLUSTER_NAME}" "kind.local/platform-agent:${AGENT_TAG}" "kind.local/credential-proxy:${AGENT_TAG}" \
-  "kind.local/hermes-bridge:${AGENT_TAG}" "kind.local/agent-sandbox:${SANDBOX_TAG}" "kind.local/k8s-operator:${OPERATOR_TAG}"
+  "kind.local/hermes-bridge:${AGENT_TAG}" "kind.local/kube-proxy:${AGENT_TAG}" "kind.local/agent-sandbox:${SANDBOX_TAG}" "kind.local/k8s-operator:${OPERATOR_TAG}"
 
 # ─── Credentials: keep what an earlier run generated ─────────────────────────
 existing_key() { kubectl --context "${CONTEXT}" -n "${NAMESPACE}" get secret platform-agent-secrets -o "go-template={{index .data \"$1\" | base64decode}}" 2>/dev/null || true; }
@@ -118,6 +122,10 @@ fi
 # credential proxy uses the cluster it runs in. No gVisor; no PodMonitoring
 # (every PodMonitoring knob follows the cluster and kind serves no such API);
 # one small LiteLLM replica.
+EXTRA_HELM_ARGS=()
+if [ "${DISABLE_LITELLM_NETPOL:-0}" = "1" ]; then
+  EXTRA_HELM_ARGS+=(--set "litellm.networkPolicy=false")
+fi
 log "installing the chart"
 helm --kube-context "${CONTEXT}" upgrade --install kube-agents "${REPO_ROOT}/charts/kube-agents" \
   --namespace "${NAMESPACE}" --create-namespace \
@@ -134,10 +142,11 @@ helm --kube-context "${CONTEXT}" upgrade --install kube-agents "${REPO_ROOT}/cha
   --set-string "platformAgent.credentials.data.GEMINI_API_KEY=${GEMINI_API_KEY}" \
   --set-file "platformAgent.credentials.data.SANDBOX_SSH_PRIVATE_KEY=${KEY_DIR}/id_sandbox" \
   --set-file "platformAgent.credentials.data.SANDBOX_SSH_PUBLIC_KEY=${KEY_DIR}/id_sandbox.pub" \
-  --set-string "litellm.modelProvider=gemini" --set-string "litellm.modelDefaultName=gemini-3.7-flash" --set "litellm.replicaCount=1" \
+  --set-string "litellm.modelProvider=gemini" --set-string "litellm.modelDefaultName=${LITELLM_MODEL_NAME:-gemini-3.7-flash}" --set "litellm.replicaCount=1" \
   --set-string "litellm.resources.requests.memory=256Mi" --set-string "litellm.resources.limits.memory=1Gi" \
   --set "litellm.podDisruptionBudget.enabled=false" --set "litellm.topologySpread.enabled=false" \
   --set "operator.podDisruptionBudget.enabled=false" --set "operator.topologySpread.enabled=false" \
+  "${EXTRA_HELM_ARGS[@]}" \
   --wait --timeout 15m
 
 # The agent container requests 2Gi by default and the chart has no value for

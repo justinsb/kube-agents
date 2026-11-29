@@ -148,9 +148,10 @@ if passed and not found_result_record:
 if agent_output:
     transcript.append({"kind": "assistant", "content": agent_output})
 
-# 3. Always attach devops-bench log, pod logs, and kind-up tail so full run details are visible
+# 3. Always attach devops-bench log, litellm logs, pod logs, and kind-up tail so full run details are visible
 for title, filename, limit in [
     ("=== devops-bench log ===", "bench.log", 24000),
+    ("=== litellm logs ===", "litellm-logs.txt", 16000),
     ("=== kubeagents-system pod logs ===", "pod-logs.txt", 16000),
     ("=== hack/kind-up.sh log (tail) ===", "kind-up.log", 12000),
 ]:
@@ -190,6 +191,12 @@ PY
 
 collect_pod_logs() {
   local ctx="kind-${KIND_CLUSTER_NAME}"
+  {
+    for pod in $(kubectl --context "${ctx}" -n kubeagents-system get pods -l app=litellm -o name 2>/dev/null || true); do
+      echo "--- logs: ${pod} ---"
+      kubectl --context "${ctx}" -n kubeagents-system logs "${pod}" --all-containers --tail=200 2>&1 || true
+    done
+  } >"${OUT_DIR}/litellm-logs.txt" 2>&1 || true
   {
     echo "--- pods in kubeagents-system ---"
     kubectl --context "${ctx}" -n kubeagents-system get pods -o wide 2>&1 || true
@@ -307,12 +314,13 @@ if [ -f "${SERVICE_PORTAL_CA}" ]; then
 fi
 
 # Pull prebuilt images from EVAL_IMAGE_REGISTRY when available so we skip docker build.
+echo "==> [t=${SECONDS}s] pulling prebuilt images from ${EVAL_IMAGE_REGISTRY:-unset}" >>"${OUT_DIR}/kind-up.log"
 SKIP_BUILD=0
 if [ -n "${EVAL_IMAGE_REGISTRY:-}" ]; then
   COMMIT="$(git -c safe.directory='*' rev-parse HEAD 2>/dev/null || true)"
   if [ -n "${COMMIT}" ]; then
     ALL_PULLED=1
-    for name in platform-agent credential-proxy agent-sandbox k8s-operator hermes-bridge; do
+    for name in platform-agent credential-proxy agent-sandbox k8s-operator hermes-bridge kube-proxy; do
       src="${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:${COMMIT}"
       if docker pull "${src}" >>"${OUT_DIR}/kind-up.log" 2>&1; then
         docker tag "${src}" "kind.local/${name}:kind-local"
@@ -327,39 +335,46 @@ if [ -n "${EVAL_IMAGE_REGISTRY:-}" ]; then
   fi
 fi
 
-if ! SKIP_BUILD="${SKIP_BUILD}" ./hack/kind-up.sh >>"${OUT_DIR}/kind-up.log" 2>&1; then
+echo "==> [t=${SECONDS}s] running hack/kind-up.sh (SKIP_BUILD=${SKIP_BUILD})" >>"${OUT_DIR}/kind-up.log"
+DISABLE_LITELLM_NETPOL=0
+if [ -f "${SERVICE_PORTAL_CA}" ]; then
+  DISABLE_LITELLM_NETPOL=1
+fi
+if ! SKIP_BUILD="${SKIP_BUILD}" DISABLE_LITELLM_NETPOL="${DISABLE_LITELLM_NETPOL}" LITELLM_MODEL_NAME="gemini-3.8-flash" ./hack/kind-up.sh >>"${OUT_DIR}/kind-up.log" 2>&1; then
   collect_pod_logs
   write_result false 0.0 "hack/kind-up.sh failed: $(tail -n 30 "${OUT_DIR}/kind-up.log")"
   exit 0
 fi
 
-# Also mount the service portal CA into LiteLLM (prebuilt image) inside the kind cluster,
-# and remove litellm-policy inside kind so LiteLLM can reach the service portal node IP (10.x.x.x:443).
+# Also mount the service portal CA into LiteLLM (prebuilt image) inside the kind cluster.
+echo "==> [t=${SECONDS}s] patching litellm with service-portal CA" >>"${OUT_DIR}/kind-up.log"
 if [ -f "${SERVICE_PORTAL_CA}" ]; then
-  kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system delete networkpolicy litellm-policy --ignore-not-found >/dev/null 2>&1 || true
+  kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system delete networkpolicy litellm-policy --ignore-not-found >>"${OUT_DIR}/kind-up.log" 2>&1 || true
   kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system create configmap service-portal-ca \
     --from-file=service-portal-ca.crt="${SERVICE_PORTAL_CA}" --dry-run=client -o yaml | \
-    kubectl --context "kind-${KIND_CLUSTER_NAME}" apply -f - >/dev/null
+    kubectl --context "kind-${KIND_CLUSTER_NAME}" apply -f - >>"${OUT_DIR}/kind-up.log" 2>&1
   for deploy in $(kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system get deploy -o name | grep -i litellm || true); do
     kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system patch "${deploy}" --type=strategic -p '{
       "spec":{"template":{"spec":{
         "volumes":[{"name":"service-portal-ca","configMap":{"name":"service-portal-ca"}}],
-        "containers":[{"name":"litellm",
+        "containers":[{"name":"litellm-container",
           "env":[
             {"name":"SSL_CERT_FILE","value":"/etc/service-portal/service-portal-ca.crt"},
-            {"name":"REQUESTS_CA_BUNDLE","value":"/etc/service-portal/service-portal-ca.crt"}
+            {"name":"REQUESTS_CA_BUNDLE","value":"/etc/service-portal/service-portal-ca.crt"},
+            {"name":"CURL_CA_BUNDLE","value":"/etc/service-portal/service-portal-ca.crt"}
           ],
           "volumeMounts":[{"name":"service-portal-ca","mountPath":"/etc/service-portal","readOnly":true}]
         }]
       }}}
-    }' >/dev/null 2>&1 || true
-    kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system rollout status "${deploy}" --timeout=120s >/dev/null 2>&1 || true
+    }' >>"${OUT_DIR}/kind-up.log" 2>&1
+    kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system rollout status "${deploy}" --timeout=120s >>"${OUT_DIR}/kind-up.log" 2>&1
   done
 fi
 
 # Wait for platform-agent-gateway to be Ready before invoking devops-bench (avoids port 8643 startup race).
+echo "==> [t=${SECONDS}s] waiting for platform-agent-gateway" >>"${OUT_DIR}/kind-up.log"
 kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system rollout status deploy/platform-agent-gateway --timeout=180s >>"${OUT_DIR}/kind-up.log" 2>&1 || true
-kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system wait --for=condition=Ready pod -l app.kubernetes.io/component=gateway --timeout=180s >>"${OUT_DIR}/kind-up.log" 2>&1 || true
+echo "==> [t=${SECONDS}s] starting devops-bench" >>"${OUT_DIR}/kind-up.log"
 
 API_SERVER_KEY="$(kubectl --context "kind-${KIND_CLUSTER_NAME}" -n kubeagents-system get secret platform-agent-secrets -o go-template='{{index .data "API_SERVER_KEY" | base64decode}}')"
 export AGENT_CLUSTER_CONTEXT="kind-${KIND_CLUSTER_NAME}"
