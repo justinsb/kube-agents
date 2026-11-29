@@ -61,18 +61,22 @@ docker info >/dev/null 2>&1 || die "the Docker daemon is not reachable"
 [ -n "${GEMINI_API_KEY:-}" ] || die "GEMINI_API_KEY is not set"
 
 # ─── Images (the published ones are linux/amd64 only; build for the daemon) ──
-PLATFORM="linux/$(docker version --format '{{.Server.Arch}}')"
-HERMES_AGENT_TAG="$(sed -n 's/^HERMES_AGENT_TAG=//p' "${REPO_ROOT}/tags.env")"
-log "building images for ${PLATFORM}"
-docker build --platform "${PLATFORM}" --build-arg KUBE_AGENTS_VERSION="${TAG}" --build-arg HERMES_AGENT_TAG="${HERMES_AGENT_TAG}" \
-  --target platform -t "${AGENT_IMAGE}" -f "${REPO_ROOT}/deploy/docker/Dockerfile" "${REPO_ROOT}"
-docker build --platform "${PLATFORM}" --build-arg KUBE_AGENTS_VERSION="${TAG}" --build-arg HERMES_AGENT_TAG="${HERMES_AGENT_TAG}" \
-  --target credential-proxy -t "${PROXY_IMAGE}" -f "${REPO_ROOT}/deploy/docker/Dockerfile" "${REPO_ROOT}"
-docker build --platform "${PLATFORM}" -t "${SANDBOX_IMAGE}" -f "${REPO_ROOT}/deploy/sandbox/Dockerfile" "${REPO_ROOT}"
-docker build --platform "${PLATFORM}" --build-arg VERSION="${TAG}" -t "${OPERATOR_IMAGE}" "${REPO_ROOT}/k8s-operator"
 BRIDGE_IMAGE="kind.local/hermes-bridge:${TAG}"
-docker build --platform "${PLATFORM}" --build-arg PLATFORM_AGENT_IMAGE="${AGENT_IMAGE}" \
-  -t "${BRIDGE_IMAGE}" -f "${REPO_ROOT}/a2a/Dockerfile.hermes-bridge" "${REPO_ROOT}/a2a"
+if [ "${SKIP_BUILD:-0}" != "1" ]; then
+  PLATFORM="linux/$(docker version --format '{{.Server.Arch}}')"
+  HERMES_AGENT_TAG="$(sed -n 's/^HERMES_AGENT_TAG=//p' "${REPO_ROOT}/tags.env")"
+  log "building images for ${PLATFORM}"
+  docker build --platform "${PLATFORM}" --build-arg KUBE_AGENTS_VERSION="${TAG}" --build-arg HERMES_AGENT_TAG="${HERMES_AGENT_TAG}" \
+    --target platform -t "${AGENT_IMAGE}" -f "${REPO_ROOT}/deploy/docker/Dockerfile" "${REPO_ROOT}"
+  docker build --platform "${PLATFORM}" --build-arg KUBE_AGENTS_VERSION="${TAG}" --build-arg HERMES_AGENT_TAG="${HERMES_AGENT_TAG}" \
+    --target credential-proxy -t "${PROXY_IMAGE}" -f "${REPO_ROOT}/deploy/docker/Dockerfile" "${REPO_ROOT}"
+  docker build --platform "${PLATFORM}" -t "${SANDBOX_IMAGE}" -f "${REPO_ROOT}/deploy/sandbox/Dockerfile" "${REPO_ROOT}"
+  docker build --platform "${PLATFORM}" --build-arg VERSION="${TAG}" -t "${OPERATOR_IMAGE}" "${REPO_ROOT}/k8s-operator"
+  docker build --platform "${PLATFORM}" --build-arg PLATFORM_AGENT_IMAGE="${AGENT_IMAGE}" \
+    -t "${BRIDGE_IMAGE}" -f "${REPO_ROOT}/a2a/Dockerfile.hermes-bridge" "${REPO_ROOT}/a2a"
+else
+  log "SKIP_BUILD=1: using prebuilt images already loaded in Docker daemon"
+fi
 
 # Deploy under tags derived from the image layers, so a changed image gets a
 # new tag and its workload rolls, and an unchanged one does not. (The image ID
