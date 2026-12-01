@@ -28,29 +28,45 @@ cat <<'EOF'
         {"type": "gcp-project"}
       ]
     }
+  ],
+  "taskSets": [
+    {
+      "name": "kind-kube-agents",
+      "image": "ubuntu:24.04",
+      "prebuild": "kube-agents-images",
+      "paths": [".evals/**", "agents/**", "charts/**", "k8s-operator/**", "bench/**"],
+      "resources": [
+        {"type": "sandbox", "limits": {"cpu": "2", "memory": "4Gi"}},
+        {"type": "kind-cluster"}
+      ],
+      "setupCommand": ["bash", ".evals/setup-kind.sh"],
+      "setupTimeoutSeconds": 1800,
+      "resetCommand": ["bash", ".evals/reset-kind.sh"],
+      "resetTimeoutSeconds": 120,
+      "tasks": [
 EOF
 
+first=1
 for task_yaml in bench/tasks/*/task.yaml; do
   [ -f "$task_yaml" ] || continue
   if grep -qE '^[[:space:]]*deployer:[[:space:]]*"?noop"?([[:space:]]|#|$)' "$task_yaml"; then
     case_dir="${task_yaml%/task.yaml}"
     case_id="${case_dir#bench/tasks/}"
+    if [ "$first" = "1" ]; then
+      first=0
+      comma=""
+    else
+      comma=","
+    fi
     cat <<EOF
-    ,{
-      "id": "kube-agents/${case_id}",
-      "spec": "bench/tasks/${case_id}/task.yaml",
-      "image": "ubuntu:24.04",
-      "command": ["bash", ".evals/run-kind-case.sh", "${case_id}"],
-      "prebuild": "kube-agents-images",
-      "timeoutSeconds": 3600,
-      "paths": [".evals/**", "agents/**", "charts/**", "k8s-operator/**", "bench/**"],
-      "resources": [
-        {"type": "sandbox", "limits": {"cpu": "2", "memory": "4Gi"}},
-        {"type": "kind-cluster"}
-      ]
-    }
+        ${comma}{
+          "id": "kube-agents/${case_id}",
+          "spec": "bench/tasks/${case_id}/task.yaml",
+          "command": ["bash", ".evals/run-kind-case.sh", "${case_id}"],
+          "timeoutSeconds": 1200
+        }
 EOF
   fi
 done
 
-printf '  ]\n}\n'
+printf '      ]\n    }\n  ]\n}\n'
