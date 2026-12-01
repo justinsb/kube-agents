@@ -7,9 +7,35 @@ export PATH="/usr/local/bin:$HOME/.local/bin:$PATH"
 LOG_FILE="/tmp/kind-up.log"
 : >"${LOG_FILE}"
 
+on_err() {
+  local rc=$?
+  echo "ERROR: setup-kind.sh failed (exit ${rc}) at t=${SECONDS}s; tail of ${LOG_FILE}:" >&2
+  tail -n 40 "${LOG_FILE}" >&2 || true
+  exit "${rc}"
+}
+trap on_err ERR
+
+retry_cmd() {
+  local max_attempts="$1"
+  shift
+  local attempt=1
+  while true; do
+    if "$@"; then
+      return 0
+    fi
+    if [ "${attempt}" -ge "${max_attempts}" ]; then
+      return 1
+    fi
+    local delay=$(( attempt * 2 + (RANDOM % 3) ))
+    echo "WARN: command failed (attempt ${attempt}/${max_attempts}); retrying in ${delay}s: $*" | tee -a "${LOG_FILE}" >&2
+    sleep "${delay}"
+    attempt=$((attempt + 1))
+  done
+}
+
 echo "==> [t=${SECONDS}s] installing tools" | tee -a "${LOG_FILE}"
-apt-get update -qq
-apt-get install -y -qq --no-install-recommends \
+retry_cmd 4 apt-get update -qq
+retry_cmd 4 apt-get install -y -qq --no-install-recommends \
   ca-certificates curl git openssh-client openssl python3 docker.io docker-buildx >/dev/null
 export DOCKER_BUILDKIT=1
 
@@ -27,21 +53,30 @@ fi
 
 ARCH="$(dpkg --print-architecture)"
 if ! command -v kind >/dev/null 2>&1; then
-  curl -fsSL "https://github.com/kubernetes-sigs/kind/releases/download/v0.27.0/kind-linux-${ARCH}" -o /usr/local/bin/kind
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+    "https://github.com/kubernetes-sigs/kind/releases/download/v0.27.0/kind-linux-${ARCH}" -o /usr/local/bin/kind
   chmod +x /usr/local/bin/kind
 fi
 if ! command -v kubectl >/dev/null 2>&1; then
   KUBECTL_VER="v1.32.2"
-  curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VER}/bin/linux/${ARCH}/kubectl" -o /usr/local/bin/kubectl
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+    "https://dl.k8s.io/release/${KUBECTL_VER}/bin/linux/${ARCH}/kubectl" -o /usr/local/bin/kubectl
   chmod +x /usr/local/bin/kubectl
 fi
 if ! command -v helm >/dev/null 2>&1; then
-  curl -fsSL "https://get.helm.sh/helm-v3.21.4-linux-${ARCH}.tar.gz" | tar -xz -C /tmp
+  install_helm() {
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://get.helm.sh/helm-v3.21.4-linux-${ARCH}.tar.gz" | tar -xz -C /tmp
+  }
+  retry_cmd 4 install_helm
   mv "/tmp/linux-${ARCH}/helm" /usr/local/bin/helm
   chmod +x /usr/local/bin/helm
 fi
 if ! command -v uv >/dev/null 2>&1; then
-  curl -LsSf https://astral.sh/uv/install.sh | sh
+  install_uv() {
+    curl -LsSf --retry 5 --retry-all-errors --retry-delay 2 https://astral.sh/uv/install.sh | sh
+  }
+  retry_cmd 5 install_uv
 fi
 
 export GEMINI_API_KEY="${GEMINI_API_KEY:-service-portal-placeholder}"
@@ -77,7 +112,7 @@ if [ -n "${EVAL_IMAGE_REGISTRY:-}" ]; then
     ALL_PULLED=1
     for name in platform-agent credential-proxy agent-sandbox k8s-operator hermes-bridge kube-proxy; do
       src="${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:${COMMIT}"
-      if docker pull "${src}" >>"${LOG_FILE}" 2>&1; then
+      if retry_cmd 4 docker pull "${src}" >>"${LOG_FILE}" 2>&1; then
         docker tag "${src}" "kind.local/${name}:kind-local"
       else
         ALL_PULLED=0
@@ -100,6 +135,9 @@ SKIP_BUILD="${SKIP_BUILD}" DISABLE_LITELLM_NETPOL="${DISABLE_LITELLM_NETPOL}" LI
 
 # Pre-sync the devops-bench virtualenv once per warm sandbox.
 echo "==> [t=${SECONDS}s] syncing bench virtualenv" | tee -a "${LOG_FILE}"
-(cd bench && uv sync) >>"${LOG_FILE}" 2>&1
+sync_bench_uv() {
+  (cd bench && uv sync) >>"${LOG_FILE}" 2>&1
+}
+retry_cmd 4 sync_bench_uv
 
 echo "==> [t=${SECONDS}s] warm kind sandbox ready" | tee -a "${LOG_FILE}"
