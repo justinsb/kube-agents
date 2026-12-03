@@ -8,10 +8,10 @@ cat <<'EOF'
       "image": "ubuntu:24.04",
       "command": ["bash", ".evals/build-images.sh"],
       "timeoutSeconds": 2400,
-      "paths": [".evals/**", "agents/**", "charts/**", "k8s-operator/**", "a2a/**", "deploy/**", "tags.env"],
+      "paths": [".evals/build-images.sh", "agents/**", "charts/**", "k8s-operator/**", "a2a/**", "deploy/**", "tags.env"],
       "resources": [
         {"type": "sandbox", "limits": {"cpu": "2", "memory": "4Gi"}},
-        {"type": "kind-cluster"}
+        {"type": "kind-cluster", "limits": {"cpu": "4", "memory": "8Gi"}}
       ]
     }
   },
@@ -49,7 +49,8 @@ EOF
 first=1
 for task_yaml in bench/tasks/*/task.yaml; do
   [ -f "$task_yaml" ] || continue
-  if grep -qE '^[[:space:]]*deployer:[[:space:]]*"?noop"?([[:space:]]|#|$)' "$task_yaml"; then
+  if grep -qE '^[[:space:]]*deployer:[[:space:]]*"?noop"?([[:space:]]|#|$)' "$task_yaml" && \
+     ! grep -qE '^[[:space:]]*fixtures:' "$task_yaml"; then
     case_dir="${task_yaml%/task.yaml}"
     case_id="${case_dir#bench/tasks/}"
     if [ "$first" = "1" ]; then

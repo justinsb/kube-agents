@@ -72,15 +72,33 @@ HERMES_AGENT_TAG="$(sed -n 's/^HERMES_AGENT_TAG=//p' tags.env)"
 TAG="kind-local"
 
 echo "==> Building kube-agents images for ${PLATFORM} (commit ${COMMIT})"
-docker build --platform "${PLATFORM}" --build-arg KUBE_AGENTS_VERSION="${TAG}" --build-arg HERMES_AGENT_TAG="${HERMES_AGENT_TAG}" \
+docker build --platform "${PLATFORM}" \
+  --build-arg BUILDKIT_INLINE_CACHE=1 \
+  --cache-from "${EVAL_IMAGE_REGISTRY}/kube-agents/platform-agent:latest" \
+  --build-arg KUBE_AGENTS_VERSION="${TAG}" --build-arg HERMES_AGENT_TAG="${HERMES_AGENT_TAG}" \
   --target platform -t "kind.local/platform-agent:${TAG}" -f deploy/docker/Dockerfile .
-docker build --platform "${PLATFORM}" --build-arg KUBE_AGENTS_VERSION="${TAG}" --build-arg HERMES_AGENT_TAG="${HERMES_AGENT_TAG}" \
+docker build --platform "${PLATFORM}" \
+  --build-arg BUILDKIT_INLINE_CACHE=1 \
+  --cache-from "${EVAL_IMAGE_REGISTRY}/kube-agents/credential-proxy:latest" \
+  --build-arg KUBE_AGENTS_VERSION="${TAG}" --build-arg HERMES_AGENT_TAG="${HERMES_AGENT_TAG}" \
   --target credential-proxy -t "kind.local/credential-proxy:${TAG}" -f deploy/docker/Dockerfile .
-docker build --platform "${PLATFORM}" -t "kind.local/agent-sandbox:${TAG}" -f deploy/sandbox/Dockerfile .
-docker build --platform "${PLATFORM}" --build-arg VERSION="${TAG}" -t "kind.local/k8s-operator:${TAG}" k8s-operator
-docker build --platform "${PLATFORM}" --build-arg PLATFORM_AGENT_IMAGE="kind.local/platform-agent:${TAG}" \
+docker build --platform "${PLATFORM}" \
+  --build-arg BUILDKIT_INLINE_CACHE=1 \
+  --cache-from "${EVAL_IMAGE_REGISTRY}/kube-agents/agent-sandbox:latest" \
+  -t "kind.local/agent-sandbox:${TAG}" -f deploy/sandbox/Dockerfile .
+docker build --platform "${PLATFORM}" \
+  --build-arg BUILDKIT_INLINE_CACHE=1 \
+  --cache-from "${EVAL_IMAGE_REGISTRY}/kube-agents/k8s-operator:latest" \
+  --build-arg VERSION="${TAG}" -t "kind.local/k8s-operator:${TAG}" k8s-operator
+docker build --platform "${PLATFORM}" \
+  --build-arg BUILDKIT_INLINE_CACHE=1 \
+  --cache-from "${EVAL_IMAGE_REGISTRY}/kube-agents/hermes-bridge:latest" \
+  --build-arg PLATFORM_AGENT_IMAGE="kind.local/platform-agent:${TAG}" \
   -t "kind.local/hermes-bridge:${TAG}" -f a2a/Dockerfile.hermes-bridge a2a
-docker build --platform "${PLATFORM}" --build-arg KUBE_AGENTS_VERSION="${TAG}" \
+docker build --platform "${PLATFORM}" \
+  --build-arg BUILDKIT_INLINE_CACHE=1 \
+  --cache-from "${EVAL_IMAGE_REGISTRY}/kube-agents/kube-proxy:latest" \
+  --build-arg KUBE_AGENTS_VERSION="${TAG}" \
   -t "kind.local/kube-proxy:${TAG}" -f deploy/kube-proxy/Dockerfile .
 
 echo "==> Pushing prebuilt images to ${EVAL_IMAGE_REGISTRY}"
@@ -88,5 +106,7 @@ for name in platform-agent credential-proxy agent-sandbox k8s-operator hermes-br
   dest="${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:${COMMIT}"
   docker tag "kind.local/${name}:${TAG}" "${dest}"
   docker push "${dest}"
+  docker tag "kind.local/${name}:${TAG}" "${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:latest"
+  docker push "${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:latest" || true
 done
 echo "==> Prebuild complete for commit ${COMMIT}"
