@@ -167,6 +167,21 @@ wait_for() { # <kind> <name> <image>
     die "$1/$2 did not roll out"
   }
 }
+# Wait for LiteLLM to actually become Ready: with replicaCount=1 and default
+# maxUnavailable=1, `helm --wait` treats 0 ready replicas as satisfied.
+kubectl --context "${CONTEXT}" -n "${NAMESPACE}" rollout status deployment/litellm --timeout=300s || {
+  kubectl --context "${CONTEXT}" -n "${NAMESPACE}" get pods
+  die "deployment/litellm did not roll out"
+}
+
+# Wait for the operator to reconcile the 4Gi memory limit patch onto the
+# platform-agent-gateway Deployment before checking rollout status, otherwise
+# wait_for can pass on the pre-patch pod and the gateway rolls mid-test.
+for _ in $(seq 1 60); do
+  [ "$(kubectl --context "${CONTEXT}" -n "${NAMESPACE}" get deployment platform-agent-gateway -o jsonpath='{.spec.template.spec.containers[0].resources.limits.memory}' 2>/dev/null)" = "4Gi" ] && break
+  sleep 2
+done
+
 wait_for deployment platform-agent-credential-proxy "kind.local/credential-proxy:${AGENT_TAG}"
 wait_for deployment platform-agent-gateway "kind.local/platform-agent:${AGENT_TAG}"
 wait_for statefulset platform-agent-shell "kind.local/agent-sandbox:${SANDBOX_TAG}"

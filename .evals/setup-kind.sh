@@ -133,6 +133,14 @@ fi
 SKIP_BUILD="${SKIP_BUILD}" DISABLE_LITELLM_NETPOL="${DISABLE_LITELLM_NETPOL}" LITELLM_MODEL_NAME="gemini-3.8-flash" \
   ./hack/kind-up.sh >>"${LOG_FILE}" 2>&1
 
+# Confirm both LiteLLM and the patched platform-agent-gateway are Ready before
+# handing this warm sandbox to tasks.
+CTX="kind-${KIND_CLUSTER_NAME}"
+echo "==> [t=${SECONDS}s] verifying litellm and platform-agent-gateway readiness" | tee -a "${LOG_FILE}"
+kubectl --context "${CTX}" -n kubeagents-system rollout status deployment/litellm --timeout=300s >>"${LOG_FILE}" 2>&1
+kubectl --context "${CTX}" -n kubeagents-system wait --for=condition=Ready pod -l app=litellm --timeout=300s >>"${LOG_FILE}" 2>&1
+kubectl --context "${CTX}" -n kubeagents-system rollout status deployment/platform-agent-gateway --timeout=300s >>"${LOG_FILE}" 2>&1
+
 # Pre-sync the devops-bench virtualenv once per warm sandbox.
 echo "==> [t=${SECONDS}s] syncing bench virtualenv" | tee -a "${LOG_FILE}"
 sync_bench_uv() {
