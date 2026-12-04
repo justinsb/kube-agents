@@ -174,13 +174,26 @@ kubectl --context "${CONTEXT}" -n "${NAMESPACE}" rollout status deployment/litel
   die "deployment/litellm did not roll out"
 }
 
-# Wait for the operator to reconcile the 4Gi memory limit patch onto the
-# platform-agent-gateway Deployment before checking rollout status, otherwise
-# wait_for can pass on the pre-patch pod and the gateway rolls mid-test.
-for _ in $(seq 1 60); do
-  [ "$(kubectl --context "${CONTEXT}" -n "${NAMESPACE}" get deployment platform-agent-gateway -o jsonpath='{.spec.template.spec.containers[0].resources.limits.memory}' 2>/dev/null)" = "4Gi" ] && break
+# Wait for the operator to confirm LiteLLM has loaded litellm-caller-keys
+# (InferenceKeysServed=True), then wait for both the 4Gi memory limit patch and
+# the LITELLM_API_KEY caller-key injection to land on platform-agent-gateway
+# before checking rollout status; otherwise the gateway rolls mid-test once
+# kubelet syncs the caller-keys Secret (~15-60s after LiteLLM becomes Ready).
+kubectl --context "${CONTEXT}" -n "${NAMESPACE}" wait --for=condition=InferenceKeysServed=True platformagent/platform-agent --timeout=300s || {
+  kubectl --context "${CONTEXT}" -n "${NAMESPACE}" get platformagent platform-agent -o yaml
+  die "platformagent/platform-agent did not reach InferenceKeysServed=True"
+}
+gateway_reconciled=0
+for _ in $(seq 1 90); do
+  mem_limit="$(kubectl --context "${CONTEXT}" -n "${NAMESPACE}" get deployment platform-agent-gateway -o jsonpath='{.spec.template.spec.containers[0].resources.limits.memory}' 2>/dev/null || true)"
+  has_key="$(kubectl --context "${CONTEXT}" -n "${NAMESPACE}" get deployment platform-agent-gateway -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="LITELLM_API_KEY")].name}' 2>/dev/null || true)"
+  if [ "${mem_limit}" = "4Gi" ] && [ "${has_key}" = "LITELLM_API_KEY" ]; then
+    gateway_reconciled=1
+    break
+  fi
   sleep 2
 done
+[ "${gateway_reconciled}" = "1" ] || die "deployment/platform-agent-gateway did not reconcile 4Gi memory limit and LITELLM_API_KEY"
 
 wait_for deployment platform-agent-credential-proxy "kind.local/credential-proxy:${AGENT_TAG}"
 wait_for deployment platform-agent-gateway "kind.local/platform-agent:${AGENT_TAG}"
