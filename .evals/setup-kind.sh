@@ -121,6 +121,9 @@ if [ -n "${EVAL_IMAGE_REGISTRY:-}" ]; then
     done
     if [ "${ALL_PULLED}" = "1" ]; then
       SKIP_BUILD=1
+    else
+      echo "ERROR: failed to pull prebuilt image(s) for commit ${COMMIT} from ${EVAL_IMAGE_REGISTRY}; refusing to cold-build inside task sandbox" | tee -a "${LOG_FILE}" >&2
+      exit 1
     fi
   fi
 fi
