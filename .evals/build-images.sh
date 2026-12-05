@@ -32,6 +32,7 @@ import pathlib, re
 
 ca_block_shell = (
     "\nCOPY .service-portal-ca.crt /etc/ssl/certs/service-portal-ca.crt\n"
+    "COPY .service-portal-ca.crt /usr/local/share/ca-certificates/service-portal-ca.crt\n"
     "RUN cat /etc/ssl/certs/service-portal-ca.crt >> /etc/ssl/certs/ca-certificates.crt 2>/dev/null || true\n"
     "ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt "
     "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt "
