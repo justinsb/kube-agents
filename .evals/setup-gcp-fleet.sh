@@ -81,7 +81,7 @@ fi
 
 if ! command -v tofu >/dev/null 2>&1; then
   echo "==> [t=${SECONDS}s] Installing OpenTofu"
-  retry_cmd 4 curl -fsSL "https://github.com/opentofu/opentofu/releases/download/v1.9.1/tofu_1.9.1_linux_${ARCH}.zip" -o /tmp/tofu.zip
+  retry_cmd 6 curl -fsSL --connect-timeout 15 --max-time 90 "https://github.com/opentofu/opentofu/releases/download/v1.9.1/tofu_1.9.1_linux_${ARCH}.zip" -o /tmp/tofu.zip
   unzip -qo /tmp/tofu.zip tofu -d /usr/local/bin
   chmod +x /usr/local/bin/tofu
   rm -f /tmp/tofu.zip
@@ -89,7 +89,7 @@ fi
 
 if ! command -v crane >/dev/null 2>&1; then
   echo "==> [t=${SECONDS}s] Installing crane"
-  retry_cmd 4 curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v0.20.3/go-containerregistry_Linux_${CRANE_ARCH}.tar.gz" -o /tmp/crane.tgz
+  retry_cmd 6 curl -fsSL --connect-timeout 15 --max-time 90 "https://github.com/google/go-containerregistry/releases/download/v0.20.3/go-containerregistry_Linux_${CRANE_ARCH}.tar.gz" -o /tmp/crane.tgz
   tar -xzf /tmp/crane.tgz -C /usr/local/bin crane
   chmod +x /usr/local/bin/crane
   rm -f /tmp/crane.tgz
@@ -164,6 +164,13 @@ ALL_IMAGES=(
   persona-tse
   persona-fleet-audit
 )
+
+# Configure crane to send a placeholder Bearer token to Artifact Registry so
+# Service Portal's *.pkg.dev ReplaceHeaders rule swaps in the leased project's real OAuth2 token.
+mkdir -p "${HOME}/.docker"
+cat >"${HOME}/.docker/config.json" <<EOF
+{"auths":{"${REGION}-docker.pkg.dev":{"registrytoken":"service-portal-placeholder"}}}
+EOF
 
 echo "==> [t=${SECONDS}s] Mirroring ${#ALL_IMAGES[@]} prebuilt images to ${AR_PREFIX}:*:${IMAGE_TAG}"
 mirror_one() {
