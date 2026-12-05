@@ -6,7 +6,8 @@ export PATH="/usr/local/bin:$HOME/.local/bin:$PATH"
 
 LOG_FILE="/tmp/gcp-setup.log"
 : >"${LOG_FILE}"
-exec > >(tee -a "${LOG_FILE}") 2>&1
+exec > >(tee -a "${LOG_FILE}") 2> >(tee -a "${LOG_FILE}" >&2)
+trap 'rc=$?; echo "ERROR: setup-gcp-fleet.sh exited ${rc} at line ${LINENO}" >&2; tail -n 30 "${LOG_FILE}" >&2' ERR
 
 retry_cmd() {
   local attempts="$1"
@@ -35,13 +36,21 @@ echo "==> [t=${SECONDS}s] Setting up GCP eval fleet in project=${PROJECT_ID} reg
 
 # Ensure Service Portal CA is trusted by system tools (curl, go/crane, tofu, kubectl, python).
 SERVICE_PORTAL_CA="/etc/service-portal/ca/tls.crt"
-if [ -f "${SERVICE_PORTAL_CA}" ]; then
-  if [ -f /etc/ssl/certs/ca-certificates.crt ] && ! grep -qF "$(head -n 2 "${SERVICE_PORTAL_CA}" | tail -n 1)" /etc/ssl/certs/ca-certificates.crt 2>/dev/null; then
-    cat "${SERVICE_PORTAL_CA}" >> /etc/ssl/certs/ca-certificates.crt || true
+install_service_portal_ca() {
+  if [ -f "${SERVICE_PORTAL_CA}" ]; then
+    mkdir -p /usr/local/share/ca-certificates
+    cp "${SERVICE_PORTAL_CA}" /usr/local/share/ca-certificates/service-portal-ca.crt
+    if command -v update-ca-certificates >/dev/null 2>&1; then
+      update-ca-certificates >/dev/null 2>&1 || true
+    fi
+    if [ -f /etc/ssl/certs/ca-certificates.crt ] && ! grep -qF "$(head -n 2 "${SERVICE_PORTAL_CA}" | tail -n 1)" /etc/ssl/certs/ca-certificates.crt 2>/dev/null; then
+      cat "${SERVICE_PORTAL_CA}" >> /etc/ssl/certs/ca-certificates.crt || true
+    fi
+    export SSL_CERT_FILE="/etc/ssl/certs/ca-certificates.crt"
+    export REQUESTS_CA_BUNDLE="/etc/ssl/certs/ca-certificates.crt"
   fi
-  export SSL_CERT_FILE="/etc/ssl/certs/ca-certificates.crt"
-  export REQUESTS_CA_BUNDLE="/etc/ssl/certs/ca-certificates.crt"
-fi
+}
+install_service_portal_ca
 
 # 1. Install base tools + kubectl + helm + tofu + crane + uv (idempotent)
 ARCH="$(dpkg --print-architecture)"
@@ -53,6 +62,7 @@ if ! command -v jq >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! comm
   retry_cmd 3 apt-get update -qq
   retry_cmd 3 apt-get install -y -qq --no-install-recommends \
     ca-certificates curl git jq openssl openssh-client unzip >/dev/null
+  install_service_portal_ca
 fi
 
 if ! command -v kubectl >/dev/null 2>&1; then
@@ -101,7 +111,7 @@ JSON
 EOF
 chmod +x /usr/local/bin/gke-gcloud-auth-plugin
 
-REAL_GCLOUD="$(command -v -a gcloud | grep -v '^/usr/local/bin/gcloud$' | head -n 1)"
+REAL_GCLOUD="$(type -ap gcloud | grep -v '^/usr/local/bin/gcloud$' | head -n 1)"
 [ -n "${REAL_GCLOUD}" ] || { echo "ERROR: real gcloud binary not found" >&2; exit 1; }
 cat >/usr/local/bin/gcloud <<EOF
 #!/usr/bin/env bash
