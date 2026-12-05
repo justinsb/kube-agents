@@ -4,8 +4,73 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-  ca-certificates curl git openssl python3 docker.io docker-buildx >/dev/null
+  ca-certificates git python3 >/dev/null
 export DOCKER_BUILDKIT=1
+
+[ -n "${EVAL_IMAGE_REGISTRY:-}" ] || { echo "EVAL_IMAGE_REGISTRY is not set" >&2; exit 1; }
+
+ALL_IMAGES=(
+  platform-agent
+  credential-proxy
+  agent-sandbox
+  k8s-operator
+  hermes-bridge
+  kube-proxy
+  a2a-gateway
+  a2a-authcallout
+  a2a-worker
+  a2a-verifier
+  a2a-console
+  a2a-dispatcher
+  persona-cluster
+  persona-tse
+  persona-fleet-audit
+)
+
+COMMIT="$(git -c safe.directory='*' rev-parse HEAD)"
+INPUT_HASH="$(git -c safe.directory='*' ls-tree -r HEAD -- deploy/ k8s-operator/ a2a/ agents/ charts/ tags.env .evals/build-images.sh | sha256sum | cut -c1-16)"
+SRC_TAG="src-${INPUT_HASH}"
+
+# Fast path: if all 15 images are already in EVAL_IMAGE_REGISTRY for this image-input hash,
+# re-tag them to :${COMMIT} via OCI manifest copy (~2s instead of rebuilding).
+if python3 - "${EVAL_IMAGE_REGISTRY}" "${SRC_TAG}" "${COMMIT}" "${ALL_IMAGES[@]}" <<'PY'
+import os, ssl, sys, urllib.request, urllib.error
+
+reg, src_tag, dst_tag, *images = sys.argv[1:]
+ca = "/etc/service-portal/ca/tls.crt"
+ctx = ssl.create_default_context(cafile=ca) if os.path.exists(ca) else ssl.create_default_context()
+accept = ", ".join([
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+])
+
+manifests = {}
+for name in images:
+    url = f"https://{reg}/v2/kube-agents/{name}/manifests/{src_tag}"
+    req = urllib.request.Request(url, headers={"Accept": accept})
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=15) as resp:
+            manifests[name] = (resp.headers.get("Content-Type", "application/vnd.oci.image.manifest.v1+json"), resp.read())
+    except Exception:
+        sys.exit(1)
+
+for name, (ctype, body) in manifests.items():
+    for tag in (dst_tag, "latest"):
+        url = f"https://{reg}/v2/kube-agents/{name}/manifests/{tag}"
+        req = urllib.request.Request(url, data=body, method="PUT", headers={"Content-Type": ctype})
+        with urllib.request.urlopen(req, context=ctx, timeout=30) as resp:
+            if resp.status not in (200, 201):
+                sys.exit(1)
+print(f"==> Fast-path cache hit: re-tagged all {len(images)} images from {src_tag} to {dst_tag}")
+PY
+then
+  exit 0
+fi
+
+apt-get install -y -qq --no-install-recommends \
+  curl openssl docker.io docker-buildx >/dev/null
 
 # Wait for DinD sidecar
 for _ in $(seq 1 30); do
@@ -15,8 +80,6 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 docker info >/dev/null 2>&1 || { echo "Docker daemon at DOCKER_HOST=${DOCKER_HOST:-unset} not reachable" >&2; exit 1; }
-
-[ -n "${EVAL_IMAGE_REGISTRY:-}" ] || { echo "EVAL_IMAGE_REGISTRY is not set" >&2; exit 1; }
 
 # Propagate the service portal interception CA into Docker builds so nested
 # containers trust TLS interception without disabling MITM.
@@ -136,28 +199,13 @@ build_image persona-cluster -f a2a/Dockerfile.persona-cluster agents/cluster/per
 build_image persona-tse -f a2a/Dockerfile.persona-tse agents/tse/persona
 build_image persona-fleet-audit -f a2a/Dockerfile.persona-fleet-audit agents/fleet-audit/persona
 
-echo "==> Pushing prebuilt images to ${EVAL_IMAGE_REGISTRY}"
-ALL_IMAGES=(
-  platform-agent
-  credential-proxy
-  agent-sandbox
-  k8s-operator
-  hermes-bridge
-  kube-proxy
-  a2a-gateway
-  a2a-authcallout
-  a2a-worker
-  a2a-verifier
-  a2a-console
-  a2a-dispatcher
-  persona-cluster
-  persona-tse
-  persona-fleet-audit
-)
+echo "==> Pushing prebuilt images to ${EVAL_IMAGE_REGISTRY} (commit=${COMMIT}, src_tag=${SRC_TAG})"
 for name in "${ALL_IMAGES[@]}"; do
   dest="${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:${COMMIT}"
   docker tag "kind.local/${name}:${TAG}" "${dest}"
   docker push "${dest}"
+  docker tag "kind.local/${name}:${TAG}" "${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:${SRC_TAG}"
+  docker push "${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:${SRC_TAG}"
   docker tag "kind.local/${name}:${TAG}" "${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:latest"
   docker push "${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:latest" || true
 done
