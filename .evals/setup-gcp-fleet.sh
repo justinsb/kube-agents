@@ -183,6 +183,21 @@ export -f mirror_one retry_cmd
 export EVAL_IMAGE_REGISTRY COMMIT AR_PREFIX IMAGE_TAG
 printf '%s\n' "${ALL_IMAGES[@]}" | xargs -P 4 -I {} bash -c 'mirror_one "$@"' _ {}
 
+# Package & push the two tiny busybox-based agent plugin images directly via crane append
+echo "==> [t=${SECONDS}s] Packaging & pushing plugin images to ${AR_PREFIX}:*:${IMAGE_TAG}"
+PLUGIN_BASE="busybox:musl@sha256:80e38f9a1b39188b8bdb28879178edb322a4402b081a9aedda1924609decd6f6"
+tar -C agentplugins/pubsub-platform/files/platforms/pubsub -cf /tmp/pubsub-platform.tar .
+retry_cmd 4 crane --platform=linux/amd64 append \
+  -b "${PLUGIN_BASE}" \
+  -f /tmp/pubsub-platform.tar \
+  -t "${AR_PREFIX}/pubsub-platform:${IMAGE_TAG}"
+tar -C agentplugins/gke-stockout-investigator/files -cf /tmp/gke-stockout-investigator.tar .
+retry_cmd 4 crane --platform=linux/amd64 append \
+  -b "${PLUGIN_BASE}" \
+  -f /tmp/gke-stockout-investigator.tar \
+  -t "${AR_PREFIX}/gke-stockout-investigator:${IMAGE_TAG}"
+rm -f /tmp/pubsub-platform.tar /tmp/gke-stockout-investigator.tar
+
 # 4. Ensure GCS remote state bucket exists
 STATE_BUCKET="${PROJECT_ID}-tf-state"
 if ! gcloud storage buckets describe "gs://${STATE_BUCKET}" >/dev/null 2>&1; then
@@ -273,8 +288,8 @@ retry_cmd 3 helm --kube-context "${HOST_CONTEXT}" upgrade --install kube-agents 
   --set-string "operator.image.tag=${IMAGE_TAG}" \
   --set-string "platformAgent.deployment.image.repository=${AR_PREFIX}/platform-agent" \
   --set-string "platformAgent.deployment.image.tag=${IMAGE_TAG}" \
-  --set-string "platformAgent.deployment.credentialProxy.image.repository=${AR_PREFIX}/credential-proxy" \
-  --set-string "platformAgent.deployment.credentialProxy.image.tag=${IMAGE_TAG}" \
+  --set-string "credentialProxy.image.repository=${AR_PREFIX}/credential-proxy" \
+  --set-string "credentialProxy.image.tag=${IMAGE_TAG}" \
   --set-string "agentSandbox.image.repository=${AR_PREFIX}/agent-sandbox" \
   --set-string "agentSandbox.image.tag=${IMAGE_TAG}" \
   --set-string "platformAgent.harness.clusterName=${HOST_CLUSTER_NAME}" \
@@ -325,7 +340,11 @@ retry_cmd 3 helm --kube-context "${HOST_CONTEXT}" upgrade --install kube-agents 
   --set "platformAgent.harness.driftDetector.enabled=true" \
   --set-string "platformAgent.harness.driftDetector.subscription=platform-agent-drift-audit-sub" \
   --set "plugins.pubsubPlatform.enabled=true" \
+  --set-string "plugins.pubsubPlatform.image.repository=${AR_PREFIX}/pubsub-platform" \
+  --set-string "plugins.pubsubPlatform.image.tag=${IMAGE_TAG}" \
   --set "plugins.stockoutInvestigator.enabled=true" \
+  --set-string "plugins.stockoutInvestigator.image.repository=${AR_PREFIX}/gke-stockout-investigator" \
+  --set-string "plugins.stockoutInvestigator.image.tag=${IMAGE_TAG}" \
   --set "plugins.stockoutInvestigator.applyTuning=false" \
   --set-string "operator.extraEnv[0].name=A2A_GATEWAY_IMAGE" \
   --set-string "operator.extraEnv[0].value=${AR_PREFIX}/a2a-gateway:${IMAGE_TAG}" \
