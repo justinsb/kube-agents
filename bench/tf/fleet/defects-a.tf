@@ -28,8 +28,8 @@
 # identity the apply should run as.
 
 provider "kubernetes" {
-  host                   = "https://${google_container_cluster.seeded_a.endpoint}"
-  cluster_ca_certificate = base64decode(google_container_cluster.seeded_a.master_auth[0].cluster_ca_certificate)
+  host                   = "https://${var.use_dns_endpoint ? google_container_cluster.seeded_a.control_plane_endpoints_config[0].dns_endpoint_config[0].endpoint : google_container_cluster.seeded_a.endpoint}"
+  cluster_ca_certificate = var.use_dns_endpoint ? null : base64decode(google_container_cluster.seeded_a.master_auth[0].cluster_ca_certificate)
 
   exec {
     api_version = "client.authentication.k8s.io/v1beta1"

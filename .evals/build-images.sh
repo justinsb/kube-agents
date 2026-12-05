@@ -33,16 +33,11 @@ import pathlib, re
 ca_block_shell = (
     "\nCOPY .service-portal-ca.crt /etc/ssl/certs/service-portal-ca.crt\n"
     "RUN cat /etc/ssl/certs/service-portal-ca.crt >> /etc/ssl/certs/ca-certificates.crt 2>/dev/null || true\n"
-    "ENV SSL_CERT_FILE=/etc/ssl/certs/service-portal-ca.crt "
-    "REQUESTS_CA_BUNDLE=/etc/ssl/certs/service-portal-ca.crt "
+    "ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt "
+    "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt "
     "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/service-portal-ca.crt\n"
 )
-ca_block_noshell = (
-    "\nCOPY .service-portal-ca.crt /etc/ssl/certs/service-portal-ca.crt\n"
-    "ENV SSL_CERT_FILE=/etc/ssl/certs/service-portal-ca.crt "
-    "REQUESTS_CA_BUNDLE=/etc/ssl/certs/service-portal-ca.crt "
-    "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/service-portal-ca.crt\n"
-)
+ca_block_noshell = ""
 
 for df_path in [
     "deploy/docker/Dockerfile",
