@@ -57,11 +57,11 @@ ARCH="$(dpkg --print-architecture)"
 CRANE_ARCH="x86_64"
 [ "${ARCH}" = "arm64" ] && CRANE_ARCH="arm64"
 
-if ! command -v jq >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1 || ! command -v ssh-keygen >/dev/null 2>&1; then
+if ! command -v jq >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1 || ! command -v ssh-keygen >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
   echo "==> [t=${SECONDS}s] Installing base packages"
   retry_cmd 3 apt-get update -qq
   retry_cmd 3 apt-get install -y -qq --no-install-recommends \
-    ca-certificates curl git jq openssl openssh-client unzip >/dev/null
+    ca-certificates curl git jq openssl openssh-client python3 unzip >/dev/null
   install_service_portal_ca
 fi
 
