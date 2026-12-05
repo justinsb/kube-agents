@@ -37,7 +37,11 @@ ca_block_shell = (
     "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt "
     "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/service-portal-ca.crt\n"
 )
-ca_block_noshell = ""
+ca_block_scratch = (
+    "\nENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt "
+    "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt "
+    "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/service-portal-ca.crt\n"
+)
 
 for df_path in [
     "deploy/docker/Dockerfile",
@@ -61,8 +65,10 @@ for df_path in [
         out_lines.append(line)
         if re.match(r"^FROM\s+", line):
             lower = line.lower()
-            if "scratch" in lower or "distroless" in lower:
-                out_lines.append(ca_block_noshell)
+            if "distroless" in lower:
+                pass
+            elif "scratch" in lower:
+                out_lines.append(ca_block_scratch)
             else:
                 out_lines.append(ca_block_shell)
     p.write_text("".join(out_lines))
