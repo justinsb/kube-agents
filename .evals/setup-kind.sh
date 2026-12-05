@@ -101,6 +101,11 @@ fi
 if [ -n "${EVAL_KIND_TRUST_SCRIPT:-}" ] && [ -f "${EVAL_KIND_TRUST_SCRIPT}" ]; then
   echo "==> [t=${SECONDS}s] applying service portal CA trust + MutatingAdmissionPolicy" | tee -a "${LOG_FILE}"
   sh "${EVAL_KIND_TRUST_SCRIPT}" "${KIND_CLUSTER_NAME}" >>"${LOG_FILE}" 2>&1
+  # Exclude pods created by *-a2a-gateway from hostPath CA injection so they pass
+  # kube-agents-a2a-gateway-pod ValidatingAdmissionPolicy (a2a-worker already has
+  # the service portal CA baked into its image).
+  kubectl --context "${CTX}" patch mutatingadmissionpolicy.v1alpha1.admissionregistration.k8s.io service-portal-ca-trust --type=json \
+    -p '[{"op":"add","path":"/spec/matchConditions/-","value":{"name":"exclude-a2a-gateway-session-pods","expression":"!(request.userInfo.username.startsWith(\"system:serviceaccount:\") && request.userInfo.username.split(\":\")[3].endsWith(\"-a2a-gateway\"))"}}]' >>"${LOG_FILE}" 2>&1
 elif [ -f "${SERVICE_PORTAL_CA}" ]; then
   docker cp -L "${SERVICE_PORTAL_CA}" "${KIND_CLUSTER_NAME}-control-plane:/usr/local/share/ca-certificates/service-portal.crt"
   docker exec "${KIND_CLUSTER_NAME}-control-plane" sh -c "chmod 0644 /usr/local/share/ca-certificates/service-portal.crt && update-ca-certificates && systemctl restart containerd" >>"${LOG_FILE}" 2>&1
