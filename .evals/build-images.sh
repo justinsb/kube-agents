@@ -20,6 +20,8 @@ docker info >/dev/null 2>&1 || { echo "Docker daemon at DOCKER_HOST=${DOCKER_HOS
 
 # Propagate the service portal interception CA into Docker builds so nested
 # containers trust TLS interception without disabling MITM.
+# Note: persona-* Dockerfiles are pure static copies from busybox with no network
+# calls and must NOT receive .service-portal-ca.crt in their build context.
 SERVICE_PORTAL_CA="/etc/service-portal/ca/tls.crt"
 if [ -f "${SERVICE_PORTAL_CA}" ]; then
   cp "${SERVICE_PORTAL_CA}" .service-portal-ca.crt
@@ -48,6 +50,12 @@ for df_path in [
     "deploy/kube-proxy/Dockerfile",
     "k8s-operator/Dockerfile",
     "a2a/Dockerfile.hermes-bridge",
+    "a2a/Dockerfile.gateway",
+    "a2a/Dockerfile.authcallout",
+    "a2a/Dockerfile.worker",
+    "a2a/Dockerfile.verifier",
+    "a2a/Dockerfile.console",
+    "a2a/Dockerfile.dispatcher",
 ]:
     p = pathlib.Path(df_path)
     if not p.exists():
@@ -71,38 +79,80 @@ PLATFORM="linux/$(docker version --format '{{.Server.Arch}}')"
 HERMES_AGENT_TAG="$(sed -n 's/^HERMES_AGENT_TAG=//p' tags.env)"
 TAG="kind-local"
 
-echo "==> Building kube-agents images for ${PLATFORM} (commit ${COMMIT})"
-docker build --platform "${PLATFORM}" \
-  --build-arg BUILDKIT_INLINE_CACHE=1 \
-  --cache-from "${EVAL_IMAGE_REGISTRY}/kube-agents/platform-agent:latest" \
+build_image() {
+  local name="$1"
+  shift
+  local cache_args=()
+  if [ -n "${EVAL_BUILDKIT_CACHE_REPO:-}" ]; then
+    local cache_ref="${EVAL_BUILDKIT_CACHE_REPO}:${name}"
+    cache_args+=(--cache-from "type=registry,ref=${cache_ref}")
+    if [ "${EVAL_BUILDKIT_CACHE_MODE:-read-only}" = "read-write" ]; then
+      cache_args+=(--cache-to "type=registry,ref=${cache_ref},mode=max")
+    fi
+    docker buildx build --load --platform "${PLATFORM}" \
+      "${cache_args[@]}" \
+      -t "kind.local/${name}:${TAG}" "$@"
+  else
+    docker build --platform "${PLATFORM}" \
+      --build-arg BUILDKIT_INLINE_CACHE=1 \
+      --cache-from "${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:latest" \
+      -t "kind.local/${name}:${TAG}" "$@"
+  fi
+}
+
+echo "==> Building kube-agents images for ${PLATFORM} (commit ${COMMIT}, buildkit_cache=${EVAL_BUILDKIT_CACHE_REPO:-none} mode=${EVAL_BUILDKIT_CACHE_MODE:-none})"
+
+build_image platform-agent \
   --build-arg KUBE_AGENTS_VERSION="${TAG}" --build-arg HERMES_AGENT_TAG="${HERMES_AGENT_TAG}" \
-  --target platform -t "kind.local/platform-agent:${TAG}" -f deploy/docker/Dockerfile .
-docker build --platform "${PLATFORM}" \
-  --build-arg BUILDKIT_INLINE_CACHE=1 \
-  --cache-from "${EVAL_IMAGE_REGISTRY}/kube-agents/credential-proxy:latest" \
+  --target platform -f deploy/docker/Dockerfile .
+
+build_image credential-proxy \
   --build-arg KUBE_AGENTS_VERSION="${TAG}" --build-arg HERMES_AGENT_TAG="${HERMES_AGENT_TAG}" \
-  --target credential-proxy -t "kind.local/credential-proxy:${TAG}" -f deploy/docker/Dockerfile .
-docker build --platform "${PLATFORM}" \
-  --build-arg BUILDKIT_INLINE_CACHE=1 \
-  --cache-from "${EVAL_IMAGE_REGISTRY}/kube-agents/agent-sandbox:latest" \
-  -t "kind.local/agent-sandbox:${TAG}" -f deploy/sandbox/Dockerfile .
-docker build --platform "${PLATFORM}" \
-  --build-arg BUILDKIT_INLINE_CACHE=1 \
-  --cache-from "${EVAL_IMAGE_REGISTRY}/kube-agents/k8s-operator:latest" \
-  --build-arg VERSION="${TAG}" -t "kind.local/k8s-operator:${TAG}" k8s-operator
-docker build --platform "${PLATFORM}" \
-  --build-arg BUILDKIT_INLINE_CACHE=1 \
-  --cache-from "${EVAL_IMAGE_REGISTRY}/kube-agents/hermes-bridge:latest" \
+  --target credential-proxy -f deploy/docker/Dockerfile .
+
+build_image agent-sandbox \
+  -f deploy/sandbox/Dockerfile .
+
+build_image k8s-operator \
+  --build-arg VERSION="${TAG}" k8s-operator
+
+build_image hermes-bridge \
   --build-arg PLATFORM_AGENT_IMAGE="kind.local/platform-agent:${TAG}" \
-  -t "kind.local/hermes-bridge:${TAG}" -f a2a/Dockerfile.hermes-bridge a2a
-docker build --platform "${PLATFORM}" \
-  --build-arg BUILDKIT_INLINE_CACHE=1 \
-  --cache-from "${EVAL_IMAGE_REGISTRY}/kube-agents/kube-proxy:latest" \
+  -f a2a/Dockerfile.hermes-bridge a2a
+
+build_image kube-proxy \
   --build-arg KUBE_AGENTS_VERSION="${TAG}" \
-  -t "kind.local/kube-proxy:${TAG}" -f deploy/kube-proxy/Dockerfile .
+  -f deploy/kube-proxy/Dockerfile .
+
+build_image a2a-gateway -f a2a/Dockerfile.gateway a2a
+build_image a2a-authcallout -f a2a/Dockerfile.authcallout a2a
+build_image a2a-worker -f a2a/Dockerfile.worker .
+build_image a2a-verifier -f a2a/Dockerfile.verifier a2a
+build_image a2a-console -f a2a/Dockerfile.console a2a
+build_image a2a-dispatcher -f a2a/Dockerfile.dispatcher a2a
+build_image persona-cluster -f a2a/Dockerfile.persona-cluster agents/cluster/persona
+build_image persona-tse -f a2a/Dockerfile.persona-tse agents/tse/persona
+build_image persona-fleet-audit -f a2a/Dockerfile.persona-fleet-audit agents/fleet-audit/persona
 
 echo "==> Pushing prebuilt images to ${EVAL_IMAGE_REGISTRY}"
-for name in platform-agent credential-proxy agent-sandbox k8s-operator hermes-bridge kube-proxy; do
+ALL_IMAGES=(
+  platform-agent
+  credential-proxy
+  agent-sandbox
+  k8s-operator
+  hermes-bridge
+  kube-proxy
+  a2a-gateway
+  a2a-authcallout
+  a2a-worker
+  a2a-verifier
+  a2a-console
+  a2a-dispatcher
+  persona-cluster
+  persona-tse
+  persona-fleet-audit
+)
+for name in "${ALL_IMAGES[@]}"; do
   dest="${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:${COMMIT}"
   docker tag "kind.local/${name}:${TAG}" "${dest}"
   docker push "${dest}"

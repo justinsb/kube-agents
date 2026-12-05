@@ -7,11 +7,10 @@ cat <<'EOF'
     "kube-agents-images": {
       "image": "ubuntu:24.04",
       "command": ["bash", ".evals/build-images.sh"],
-      "timeoutSeconds": 2400,
-      "paths": [".evals/build-images.sh", "agents/**", "charts/**", "k8s-operator/**", "a2a/**", "deploy/**", "tags.env"],
+      "timeoutSeconds": 3600,
       "resources": [
         {"type": "sandbox", "limits": {"cpu": "2", "memory": "4Gi"}},
-        {"type": "kind-cluster", "limits": {"cpu": "4", "memory": "8Gi"}}
+        {"type": "kind-cluster", "limits": {"cpu": "4", "memory": "12Gi"}}
       ]
     }
   },
@@ -22,7 +21,6 @@ cat <<'EOF'
       "image": "gcr.io/google.com/cloudsdktool/google-cloud-cli:slim",
       "command": ["bash", ".evals/run-gcp-case.sh", "gcp-smoke"],
       "timeoutSeconds": 600,
-      "paths": [".evals/**", "bench/**"],
       "resources": [
         {"type": "sandbox", "limits": {"cpu": "1", "memory": "2Gi"}},
         {"type": "gcp-project"}
@@ -34,10 +32,9 @@ cat <<'EOF'
       "name": "kind-kube-agents",
       "image": "ubuntu:24.04",
       "prebuild": "kube-agents-images",
-      "paths": [".evals/**", "agents/**", "charts/**", "k8s-operator/**", "bench/**"],
       "resources": [
         {"type": "sandbox", "limits": {"cpu": "2", "memory": "4Gi"}},
-        {"type": "kind-cluster"}
+        {"type": "kind-cluster", "limits": {"cpu": "4", "memory": "10Gi"}}
       ],
       "setupCommand": ["bash", ".evals/setup-kind.sh"],
       "setupTimeoutSeconds": 1800,
@@ -53,6 +50,12 @@ for task_yaml in bench/tasks/*/task.yaml; do
      ! grep -qE '^[[:space:]]*fixtures:' "$task_yaml"; then
     case_dir="${task_yaml%/task.yaml}"
     case_id="${case_dir#bench/tasks/}"
+    # Dedicated taskSets below handle cases requiring maxSessions=2 or AGENT_TRANSPORT=api.
+    case "$case_id" in
+      session-front-door-cap-busy-notice|chat-question-typed-answer-fresh-session)
+        continue
+        ;;
+    esac
     if [ "$first" = "1" ]; then
       first=0
       comma=""
@@ -70,4 +73,51 @@ EOF
   fi
 done
 
-printf '      ]\n    }\n  ]\n}\n'
+cat <<'EOF'
+      ]
+    },
+    {
+      "name": "kind-kube-agents-cap2",
+      "image": "ubuntu:24.04",
+      "prebuild": "kube-agents-images",
+      "resources": [
+        {"type": "sandbox", "limits": {"cpu": "2", "memory": "4Gi"}},
+        {"type": "kind-cluster", "limits": {"cpu": "4", "memory": "10Gi"}}
+      ],
+      "setupCommand": ["env", "EVAL_MAX_SESSIONS=2", "bash", ".evals/setup-kind.sh"],
+      "setupTimeoutSeconds": 1800,
+      "resetCommand": ["bash", ".evals/reset-kind.sh"],
+      "resetTimeoutSeconds": 120,
+      "tasks": [
+        {
+          "id": "kube-agents/session-front-door-cap-busy-notice",
+          "spec": "bench/tasks/session-front-door-cap-busy-notice/task.yaml",
+          "command": ["bash", ".evals/run-kind-case.sh", "session-front-door-cap-busy-notice"],
+          "timeoutSeconds": 1200
+        }
+      ]
+    },
+    {
+      "name": "kind-kube-agents-api",
+      "image": "ubuntu:24.04",
+      "prebuild": "kube-agents-images",
+      "resources": [
+        {"type": "sandbox", "limits": {"cpu": "2", "memory": "4Gi"}},
+        {"type": "kind-cluster", "limits": {"cpu": "4", "memory": "10Gi"}}
+      ],
+      "setupCommand": ["bash", ".evals/setup-kind.sh"],
+      "setupTimeoutSeconds": 1800,
+      "resetCommand": ["bash", ".evals/reset-kind.sh"],
+      "resetTimeoutSeconds": 120,
+      "tasks": [
+        {
+          "id": "kube-agents/chat-question-typed-answer-fresh-session",
+          "spec": "bench/tasks/chat-question-typed-answer-fresh-session/task.yaml",
+          "command": ["env", "AGENT_TRANSPORT=api", "bash", ".evals/run-kind-case.sh", "chat-question-typed-answer-fresh-session"],
+          "timeoutSeconds": 1200
+        }
+      ]
+    }
+  ]
+}
+EOF

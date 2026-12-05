@@ -10,7 +10,7 @@ LOG_FILE="/tmp/kind-up.log"
 on_err() {
   local rc=$?
   echo "ERROR: setup-kind.sh failed (exit ${rc}) at t=${SECONDS}s; tail of ${LOG_FILE}:" >&2
-  tail -n 40 "${LOG_FILE}" >&2 || true
+  tail -n 60 "${LOG_FILE}" >&2 || true
   exit "${rc}"
 }
 trap on_err ERR
@@ -81,6 +81,9 @@ fi
 
 export GEMINI_API_KEY="${GEMINI_API_KEY:-service-portal-placeholder}"
 export KIND_CLUSTER_NAME="kube-agents-eval"
+CTX="kind-${KIND_CLUSTER_NAME}"
+NAMESPACE="kubeagents-system"
+MODEL_NAME="${MODEL_DEFAULT_NAME:-gemini-3.8-flash}"
 SERVICE_PORTAL_CA="/etc/service-portal/ca/tls.crt"
 
 # Create the kind cluster with MutatingAdmissionPolicy enabled (via EVAL_KIND_CONFIG)
@@ -103,48 +106,192 @@ elif [ -f "${SERVICE_PORTAL_CA}" ]; then
   docker exec "${KIND_CLUSTER_NAME}-control-plane" sh -c "chmod 0644 /usr/local/share/ca-certificates/service-portal.crt && update-ca-certificates && systemctl restart containerd" >>"${LOG_FILE}" 2>&1
 fi
 
-# Pull prebuilt images from EVAL_IMAGE_REGISTRY when available so we skip docker build.
+ALL_IMAGES=(
+  platform-agent
+  credential-proxy
+  agent-sandbox
+  k8s-operator
+  hermes-bridge
+  kube-proxy
+  a2a-gateway
+  a2a-authcallout
+  a2a-worker
+  a2a-verifier
+  a2a-console
+  a2a-dispatcher
+  persona-cluster
+  persona-tse
+  persona-fleet-audit
+)
+
+# Pull prebuilt images from EVAL_IMAGE_REGISTRY so we skip docker build.
 echo "==> [t=${SECONDS}s] pulling prebuilt images from ${EVAL_IMAGE_REGISTRY:-unset}" | tee -a "${LOG_FILE}"
-SKIP_BUILD=0
-if [ -n "${EVAL_IMAGE_REGISTRY:-}" ]; then
-  COMMIT="$(git -c safe.directory='*' rev-parse HEAD 2>/dev/null || true)"
-  if [ -n "${COMMIT}" ]; then
-    ALL_PULLED=1
-    for name in platform-agent credential-proxy agent-sandbox k8s-operator hermes-bridge kube-proxy; do
-      src="${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:${COMMIT}"
-      if retry_cmd 4 docker pull "${src}" >>"${LOG_FILE}" 2>&1; then
-        docker tag "${src}" "kind.local/${name}:kind-local"
-      else
-        ALL_PULLED=0
-        break
-      fi
-    done
-    if [ "${ALL_PULLED}" = "1" ]; then
-      SKIP_BUILD=1
-    else
-      echo "ERROR: failed to pull prebuilt image(s) for commit ${COMMIT} from ${EVAL_IMAGE_REGISTRY}; refusing to cold-build inside task sandbox" | tee -a "${LOG_FILE}" >&2
-      exit 1
-    fi
+[ -n "${EVAL_IMAGE_REGISTRY:-}" ] || { echo "ERROR: EVAL_IMAGE_REGISTRY is not set" | tee -a "${LOG_FILE}" >&2; exit 1; }
+COMMIT="$(git -c safe.directory='*' rev-parse HEAD 2>/dev/null || true)"
+[ -n "${COMMIT}" ] || { echo "ERROR: unable to determine git commit" | tee -a "${LOG_FILE}" >&2; exit 1; }
+
+TAG="kind-local"
+LOAD_REFS=()
+for name in "${ALL_IMAGES[@]}"; do
+  src="${EVAL_IMAGE_REGISTRY}/kube-agents/${name}:${COMMIT}"
+  if ! retry_cmd 4 docker pull "${src}" >>"${LOG_FILE}" 2>&1; then
+    echo "ERROR: failed to pull prebuilt image ${src}; refusing to cold-build inside task sandbox" | tee -a "${LOG_FILE}" >&2
+    exit 1
   fi
-fi
+  docker tag "${src}" "kind.local/${name}:${TAG}"
+  LOAD_REFS+=("kind.local/${name}:${TAG}")
+done
 
-echo "==> [t=${SECONDS}s] running hack/kind-up.sh (SKIP_BUILD=${SKIP_BUILD})" | tee -a "${LOG_FILE}"
-DISABLE_LITELLM_NETPOL=0
+echo "==> [t=${SECONDS}s] loading ${#LOAD_REFS[@]} images into kind cluster ${KIND_CLUSTER_NAME}" | tee -a "${LOG_FILE}"
+kind load docker-image --name "${KIND_CLUSTER_NAME}" "${LOAD_REFS[@]}" >>"${LOG_FILE}" 2>&1
+
+# Generate credentials once per kind cluster
+KEY_DIR="$(umask 077 && mktemp -d)"
+trap 'rm -rf "${KEY_DIR}"' EXIT
+API_SERVER_KEY="$(kubectl --context "${CTX}" -n "${NAMESPACE}" get secret platform-agent-secrets -o go-template='{{index .data "API_SERVER_KEY" | base64decode}}' 2>/dev/null || true)"
+[ -n "${API_SERVER_KEY}" ] || API_SERVER_KEY="$(openssl rand -hex 32)"
+ssh-keygen -q -t ed25519 -N '' -C "kube-agents kind sandbox" -f "${KEY_DIR}/id_sandbox"
+
+EXTRA_HELM_ARGS=()
 if [ -f "${SERVICE_PORTAL_CA}" ]; then
-  DISABLE_LITELLM_NETPOL=1
+  EXTRA_HELM_ARGS+=(--set "litellm.networkPolicy=false")
 fi
-SKIP_BUILD="${SKIP_BUILD}" DISABLE_LITELLM_NETPOL="${DISABLE_LITELLM_NETPOL}" LITELLM_MODEL_NAME="gemini-3.8-flash" \
-  ./hack/kind-up.sh >>"${LOG_FILE}" 2>&1
+if [ -n "${EVAL_MAX_SESSIONS:-}" ]; then
+  EXTRA_HELM_ARGS+=(--set "platformAgent.harness.tuning.maxSessions=${EVAL_MAX_SESSIONS}")
+fi
 
-# Confirm LiteLLM, InferenceKeysServed, and the final platform-agent-gateway
-# rollout (including LITELLM_API_KEY injection) are Ready before handing this
-# warm sandbox to tasks.
-CTX="kind-${KIND_CLUSTER_NAME}"
-echo "==> [t=${SECONDS}s] verifying litellm, InferenceKeysServed, and platform-agent-gateway readiness" | tee -a "${LOG_FILE}"
-kubectl --context "${CTX}" -n kubeagents-system rollout status deployment/litellm --timeout=300s >>"${LOG_FILE}" 2>&1
-kubectl --context "${CTX}" -n kubeagents-system wait --for=condition=Ready pod -l app=litellm --timeout=300s >>"${LOG_FILE}" 2>&1
-kubectl --context "${CTX}" -n kubeagents-system wait --for=condition=InferenceKeysServed=True platformagent/platform-agent --timeout=300s >>"${LOG_FILE}" 2>&1
-kubectl --context "${CTX}" -n kubeagents-system rollout status deployment/platform-agent-gateway --timeout=300s >>"${LOG_FILE}" 2>&1
+echo "==> [t=${SECONDS}s] installing kube-agents Helm chart (A2A + inject door, maxSessions=${EVAL_MAX_SESSIONS:-default})" | tee -a "${LOG_FILE}"
+helm --kube-context "${CTX}" upgrade --install kube-agents ./charts/kube-agents \
+  --namespace "${NAMESPACE}" --create-namespace \
+  --set-string "operator.image.repository=kind.local/k8s-operator" \
+  --set-string "operator.image.tag=${TAG}" \
+  --set-string "platformAgent.deployment.image.repository=kind.local/platform-agent" \
+  --set-string "platformAgent.deployment.image.tag=${TAG}" \
+  --set-string "platformAgent.deployment.image.pullPolicy=IfNotPresent" \
+  --set-string "agentSandbox.image.repository=kind.local/agent-sandbox" \
+  --set-string "agentSandbox.image.tag=${TAG}" \
+  --set-string "platformAgent.harness.projectId=kind" \
+  --set-string "platformAgent.harness.location=kind" \
+  --set-string "platformAgent.harness.clusterName=${KIND_CLUSTER_NAME}" \
+  --set "platformAgent.harness.experimental.shellSandbox.runtimeClassName=" \
+  --set "platformAgent.harness.hermes.dashboardEnabled=false" \
+  --set "platformAgent.harness.tuning.busReplicas=1" \
+  --set "platformAgent.credentials.create=true" \
+  --set-string "platformAgent.credentials.data.API_SERVER_KEY=${API_SERVER_KEY}" \
+  --set-string "platformAgent.credentials.data.GEMINI_API_KEY=${GEMINI_API_KEY}" \
+  --set-file "platformAgent.credentials.data.SANDBOX_SSH_PRIVATE_KEY=${KEY_DIR}/id_sandbox" \
+  --set-file "platformAgent.credentials.data.SANDBOX_SSH_PUBLIC_KEY=${KEY_DIR}/id_sandbox.pub" \
+  --set-string "litellm.modelProvider=gemini" \
+  --set-string "litellm.modelDefaultName=${MODEL_NAME}" \
+  --set "litellm.replicaCount=1" \
+  --set-string "litellm.resources.requests.memory=256Mi" \
+  --set-string "litellm.resources.limits.memory=1Gi" \
+  --set "litellm.podDisruptionBudget.enabled=false" \
+  --set "litellm.topologySpread.enabled=false" \
+  --set "operator.podDisruptionBudget.enabled=false" \
+  --set "operator.topologySpread.enabled=false" \
+  --set "profiles.cluster.enabled=true" \
+  --set "profiles.cluster.concurrency=2" \
+  --set-string "profiles.cluster.persona.image.repository=kind.local/persona-cluster" \
+  --set-string "profiles.cluster.persona.image.tag=${TAG}" \
+  --set-string "profiles.cluster.harness.image.repository=kind.local/a2a-worker" \
+  --set-string "profiles.cluster.harness.image.tag=${TAG}" \
+  --set "profiles.tse.enabled=true" \
+  --set "profiles.tse.concurrency=1" \
+  --set-string "profiles.tse.persona.image.repository=kind.local/persona-tse" \
+  --set-string "profiles.tse.persona.image.tag=${TAG}" \
+  --set-string "profiles.tse.harness.image.repository=kind.local/a2a-worker" \
+  --set-string "profiles.tse.harness.image.tag=${TAG}" \
+  --set-string "profiles.fleetAudit.persona.image.repository=kind.local/persona-fleet-audit" \
+  --set-string "profiles.fleetAudit.persona.image.tag=${TAG}" \
+  --set-string "profiles.fleetAudit.harness.image.repository=kind.local/a2a-worker" \
+  --set-string "profiles.fleetAudit.harness.image.tag=${TAG}" \
+  --set-string "operator.extraEnv[0].name=A2A_GATEWAY_IMAGE" \
+  --set-string "operator.extraEnv[0].value=kind.local/a2a-gateway:${TAG}" \
+  --set-string "operator.extraEnv[1].name=A2A_CALLOUT_IMAGE" \
+  --set-string "operator.extraEnv[1].value=kind.local/a2a-authcallout:${TAG}" \
+  --set-string "operator.extraEnv[2].name=A2A_WORKER_IMAGE" \
+  --set-string "operator.extraEnv[2].value=kind.local/a2a-worker:${TAG}" \
+  --set-string "operator.extraEnv[3].name=A2A_VERIFIER_IMAGE" \
+  --set-string "operator.extraEnv[3].value=kind.local/a2a-verifier:${TAG}" \
+  --set-string "operator.extraEnv[4].name=A2A_CONSOLE_IMAGE" \
+  --set-string "operator.extraEnv[4].value=kind.local/a2a-console:${TAG}" \
+  --set-string "operator.extraEnv[5].name=A2A_INJECT_BACKEND" \
+  --set-string "operator.extraEnv[5].value=true" \
+  --set-string "operator.extraEnv[6].name=A2A_BRIDGE_IMAGE" \
+  --set-string "operator.extraEnv[6].value=kind.local/hermes-bridge:${TAG}" \
+  --set-string "operator.extraEnv[7].name=A2A_BRIDGE_CONCURRENCY" \
+  --set-string "operator.extraEnv[7].value=2" \
+  --set-string "operator.extraEnv[8].name=A2A_CARD_STOP" \
+  --set-string "operator.extraEnv[8].value=true" \
+  --set-string "operator.extraEnv[9].name=A2A_GATEWAY_ELECTION" \
+  --set-string "operator.extraEnv[9].value=true" \
+  --set-string "operator.extraEnv[10].name=A2A_DISPATCHER_IMAGE" \
+  --set-string "operator.extraEnv[10].value=kind.local/a2a-dispatcher:${TAG}" \
+  --set-string "operator.extraEnv[11].name=A2A_AGENT_DOOR" \
+  --set-string "operator.extraEnv[11].value=true" \
+  "${EXTRA_HELM_ARGS[@]}" \
+  --wait --timeout 15m >>"${LOG_FILE}" 2>&1
+
+# Keep agent pod memory request modest for kind
+kubectl --context "${CTX}" -n "${NAMESPACE}" patch platformagent platform-agent --type merge \
+  -p '{"spec":{"deployment":{"resources":{"requests":{"cpu":"250m","memory":"1Gi"},"limits":{"memory":"3Gi"}}}}}' >>"${LOG_FILE}" 2>&1
+
+echo "==> [t=${SECONDS}s] waiting for litellm, InferenceKeysServed, and core workloads" | tee -a "${LOG_FILE}"
+kubectl --context "${CTX}" -n "${NAMESPACE}" rollout status deployment/litellm --timeout=300s >>"${LOG_FILE}" 2>&1
+kubectl --context "${CTX}" -n "${NAMESPACE}" wait --for=condition=Ready pod -l app=litellm --timeout=300s >>"${LOG_FILE}" 2>&1
+kubectl --context "${CTX}" -n "${NAMESPACE}" wait --for=condition=InferenceKeysServed=True platformagent/platform-agent --timeout=300s >>"${LOG_FILE}" 2>&1
+
+# Wait for LITELLM_API_KEY injection on platform-agent-gateway before rollout check
+gateway_reconciled=0
+for _ in $(seq 1 90); do
+  has_key="$(kubectl --context "${CTX}" -n "${NAMESPACE}" get deployment platform-agent-gateway -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="LITELLM_API_KEY")].name}' 2>/dev/null || true)"
+  if [ "${has_key}" = "LITELLM_API_KEY" ]; then
+    gateway_reconciled=1
+    break
+  fi
+  sleep 2
+done
+[ "${gateway_reconciled}" = "1" ] || { echo "ERROR: platform-agent-gateway did not reconcile LITELLM_API_KEY" | tee -a "${LOG_FILE}" >&2; exit 1; }
+
+echo "==> [t=${SECONDS}s] waiting for A2A bus, callout, gateway, verifier, and agent workloads" | tee -a "${LOG_FILE}"
+kubectl --context "${CTX}" -n "${NAMESPACE}" rollout status statefulset/platform-agent-a2a-nats --timeout=300s >>"${LOG_FILE}" 2>&1
+kubectl --context "${CTX}" -n "${NAMESPACE}" rollout status deployment/platform-agent-a2a-callout --timeout=300s >>"${LOG_FILE}" 2>&1
+kubectl --context "${CTX}" -n "${NAMESPACE}" rollout status deployment/platform-agent-credential-proxy --timeout=300s >>"${LOG_FILE}" 2>&1
+kubectl --context "${CTX}" -n "${NAMESPACE}" rollout status deployment/platform-agent-gateway --timeout=300s >>"${LOG_FILE}" 2>&1
+kubectl --context "${CTX}" -n "${NAMESPACE}" rollout status statefulset/platform-agent-shell --timeout=300s >>"${LOG_FILE}" 2>&1
+kubectl --context "${CTX}" -n "${NAMESPACE}" rollout status deployment/platform-agent-a2a-gateway --timeout=300s >>"${LOG_FILE}" 2>&1
+kubectl --context "${CTX}" -n "${NAMESPACE}" rollout status deployment/platform-agent-a2a-verifier --timeout=300s >>"${LOG_FILE}" 2>&1
+
+# Wait for inject door Service + Secret
+echo "==> [t=${SECONDS}s] waiting for platform-agent-a2a-inject service and secret" | tee -a "${LOG_FILE}"
+inject_ready=0
+for _ in $(seq 1 60); do
+  if kubectl --context "${CTX}" -n "${NAMESPACE}" get service/platform-agent-a2a-inject secret/platform-agent-a2a-inject >/dev/null 2>&1; then
+    inject_ready=1
+    break
+  fi
+  sleep 2
+done
+[ "${inject_ready}" = "1" ] || { echo "ERROR: platform-agent-a2a-inject service/secret did not appear" | tee -a "${LOG_FILE}" >&2; exit 1; }
+
+# Wait for hermes-bridge sidecar to start consuming platform tasks
+echo "==> [t=${SECONDS}s] waiting for hermes-bridge sidecar to consume platform tasks" | tee -a "${LOG_FILE}"
+bridge_ready=0
+for _ in $(seq 1 60); do
+  if kubectl --context "${CTX}" -n "${NAMESPACE}" logs deployment/platform-agent-gateway -c hermes-bridge --tail=100 2>/dev/null \
+     | grep -F '"msg":"hermes bridge consuming"' | grep -qF '"profile":"platform"'; then
+    bridge_ready=1
+    break
+  fi
+  sleep 3
+done
+if [ "${bridge_ready}" != "1" ]; then
+  echo "ERROR: hermes-bridge sidecar did not start consuming platform tasks" | tee -a "${LOG_FILE}" >&2
+  kubectl --context "${CTX}" -n "${NAMESPACE}" get pods -A >>"${LOG_FILE}" 2>&1 || true
+  kubectl --context "${CTX}" -n "${NAMESPACE}" logs deployment/platform-agent-gateway -c hermes-bridge --tail=100 >>"${LOG_FILE}" 2>&1 || true
+  exit 1
+fi
 
 # Pre-sync the devops-bench virtualenv once per warm sandbox.
 echo "==> [t=${SECONDS}s] syncing bench virtualenv" | tee -a "${LOG_FILE}"
@@ -153,4 +300,4 @@ sync_bench_uv() {
 }
 retry_cmd 4 sync_bench_uv
 
-echo "==> [t=${SECONDS}s] warm kind sandbox ready" | tee -a "${LOG_FILE}"
+echo "==> [t=${SECONDS}s] warm kind sandbox ready (A2A + inject door active)" | tee -a "${LOG_FILE}"
