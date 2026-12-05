@@ -248,9 +248,9 @@ echo "==> [t=${SECONDS}s] Deploying kube-agents Helm chart onto ${HOST_CLUSTER_N
 gcloud container clusters get-credentials "${HOST_CLUSTER_NAME}" --location="${REGION}" --project="${PROJECT_ID}" --quiet
 HOST_CONTEXT="$(kubectl config current-context)"
 
-# Apply latest CRDs before helm upgrade
+# Apply latest CRDs server-side before helm upgrade (CRDs exceed the 256KB client-side apply annotation limit)
 if [ -d charts/kube-agents/crds ]; then
-  kubectl --context "${HOST_CONTEXT}" apply -f charts/kube-agents/crds/ >/dev/null
+  kubectl --context "${HOST_CONTEXT}" apply --server-side --force-conflicts -f charts/kube-agents/crds/ >/dev/null
 fi
 
 KEY_DIR="$(umask 077 && mktemp -d)"
