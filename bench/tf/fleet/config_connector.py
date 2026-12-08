@@ -132,7 +132,10 @@ def apply(host: str, token: str, context: ssl.SSLContext, body: dict) -> tuple[i
 
 def main() -> int:
     env = {name: os.environ.get(name, "") for name in (HOST_ENV, CA_ENV, NAME_ENV, MODE_ENV, LABELS_ENV)}
-    missing = sorted(name for name, value in env.items() if not value)
+    required = [HOST_ENV, NAME_ENV, MODE_ENV, LABELS_ENV]
+    if not env[HOST_ENV].rstrip("/").endswith(".gke.goog"):
+        required.append(CA_ENV)
+    missing = sorted(name for name in required if not env[name])
     if missing:
         sys.stderr.write(f"{LOG_PREFIX}: missing {', '.join(missing)}\n")
         return 1
@@ -144,9 +147,12 @@ def main() -> int:
     body = manifest(env[NAME_ENV], env[MODE_ENV], labels)
     deadline = time.monotonic() + CRD_WAIT_SECONDS
     with tempfile.NamedTemporaryFile("wb", suffix=".crt") as ca:
-        ca.write(base64.b64decode(env[CA_ENV]))
-        ca.flush()
-        context = ssl.create_default_context(cafile=ca.name)
+        if env[CA_ENV] and not env[HOST_ENV].rstrip("/").endswith(".gke.goog"):
+            ca.write(base64.b64decode(env[CA_ENV]))
+            ca.flush()
+            context = ssl.create_default_context(cafile=ca.name)
+        else:
+            context = ssl.create_default_context()
         while True:
             # A fresh token for each attempt: the wait can be long.
             outcome, why = apply(env[HOST_ENV], access_token(), context, body)

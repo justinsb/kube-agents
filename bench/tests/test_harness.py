@@ -1407,6 +1407,51 @@ def test_an_opening_turn_502_with_billing_reason_is_infra(
     assert len(stub_agent.requests) == 1
 
 
+def test_an_opening_turn_200_with_rate_limit_reason_is_infra(
+    stub_agent: _StubAgentServer,
+) -> None:
+    """An opening-turn 200 carrying X-Hermes-Failure-Reason: rate_limit is classified as infrastructure."""
+    stub_agent.fail_headers = {"X-Hermes-Failure-Reason": "rate_limit"}
+
+    result = KubeAgentsHarness().run("Provision operator agent in cluster mercury-09.")
+
+    assert result.has_errors()
+    assert result.errors[0].startswith(harness.INFRA_FAILURE_MARKER)
+    assert "rate_limit" in result.errors[0]
+    assert len(stub_agent.requests) == 1
+
+
+def test_an_opening_turn_200_with_tool_error_reason_is_agent_error_not_infra(
+    stub_agent: _StubAgentServer,
+) -> None:
+    """An opening-turn 200 carrying a non-infra X-Hermes-Failure-Reason is graded as an agent error."""
+    stub_agent.fail_headers = {"X-Hermes-Failure-Reason": "tool_error"}
+
+    result = KubeAgentsHarness().run("Provision operator agent in cluster mercury-09.")
+
+    assert result.has_errors()
+    assert harness.INFRA_FAILURE_MARKER not in result.errors[0]
+    assert "HTTP 200" in result.errors[0]
+    assert "tool_error" in result.errors[0]
+    assert len(stub_agent.requests) == 1
+
+
+def test_parse_response_records_payload_error_and_failed_status() -> None:
+    """Responses API error objects and status=failed are preserved on AgentResult.errors."""
+    with_error = harness.parse_response(
+        {
+            "id": "resp_err",
+            "status": "failed",
+            "error": {"code": "rate_limit", "message": "HTTP 429 RESOURCE_EXHAUSTED"},
+            "output": [],
+        }
+    )
+    assert with_error.errors == ["response error (rate_limit): HTTP 429 RESOURCE_EXHAUSTED"]
+
+    failed_only = harness.parse_response({"id": "resp_fail", "status": "failed", "output": []})
+    assert failed_only.errors == ["response status=failed"]
+
+
 def test_a_saturated_endpoint_is_infra_not_an_answer(
     stub_agent: _StubAgentServer, recorded_pf_resets: list[int]
 ) -> None:

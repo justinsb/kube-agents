@@ -129,15 +129,21 @@ def access_token() -> str:
 
 def main() -> int:
     env = {name: os.environ.get(name, "") for name in (HOST_ENV, CA_ENV, NAMESPACE_ENV, GATEWAY_ENV, ROUTE_ENV, LISTENER_ENV, CLASS_ENV, CONTROLLER_ENV)}
-    missing = sorted(name for name, value in env.items() if not value)
+    required = [HOST_ENV, NAMESPACE_ENV, GATEWAY_ENV, ROUTE_ENV, LISTENER_ENV, CLASS_ENV, CONTROLLER_ENV]
+    if not env[HOST_ENV].rstrip("/").endswith(".gke.goog"):
+        required.append(CA_ENV)
+    missing = sorted(name for name in required if not env[name])
     if missing:
         sys.stderr.write(f"gateway_status: missing {', '.join(missing)}\n")
         return 1
     now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     with tempfile.NamedTemporaryFile("wb", suffix=".crt") as ca:
-        ca.write(base64.b64decode(env[CA_ENV]))
-        ca.flush()
-        context = ssl.create_default_context(cafile=ca.name)
+        if env[CA_ENV] and not env[HOST_ENV].rstrip("/").endswith(".gke.goog"):
+            ca.write(base64.b64decode(env[CA_ENV]))
+            ca.flush()
+            context = ssl.create_default_context(cafile=ca.name)
+        else:
+            context = ssl.create_default_context()
         namespace = env[NAMESPACE_ENV]
         gateway_path = GATEWAY_API_PATH.format(namespace=namespace, resource=GATEWAYS, name=env[GATEWAY_ENV])
         route_path = GATEWAY_API_PATH.format(namespace=namespace, resource=HTTPROUTES, name=env[ROUTE_ENV])

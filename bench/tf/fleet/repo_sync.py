@@ -82,7 +82,10 @@ def apply(host: str, token: str, context: ssl.SSLContext, path: str, body: dict)
 
 def main() -> int:
     env = {name: os.environ.get(name, "") for name in (HOST_ENV, CA_ENV, MANIFEST_ENV)}
-    missing = sorted(name for name, value in env.items() if not value)
+    required = [HOST_ENV, MANIFEST_ENV]
+    if not env[HOST_ENV].rstrip("/").endswith(".gke.goog"):
+        required.append(CA_ENV)
+    missing = sorted(name for name in required if not env[name])
     if missing:
         sys.stderr.write(f"{LOG_PREFIX}: missing {', '.join(missing)}\n")
         return 1
@@ -94,9 +97,12 @@ def main() -> int:
         return 1
     deadline = time.monotonic() + CRD_WAIT_SECONDS
     with tempfile.NamedTemporaryFile("wb", suffix=".crt") as ca:
-        ca.write(base64.b64decode(env[CA_ENV]))
-        ca.flush()
-        context = ssl.create_default_context(cafile=ca.name)
+        if env[CA_ENV] and not env[HOST_ENV].rstrip("/").endswith(".gke.goog"):
+            ca.write(base64.b64decode(env[CA_ENV]))
+            ca.flush()
+            context = ssl.create_default_context(cafile=ca.name)
+        else:
+            context = ssl.create_default_context()
         while why := apply(env[HOST_ENV], access_token(), context, path, body):
             if time.monotonic() >= deadline:
                 sys.stderr.write(f"{LOG_PREFIX}: {why} after {CRD_WAIT_SECONDS}s; Config Sync did not install it, or the API server did not recover\n")
