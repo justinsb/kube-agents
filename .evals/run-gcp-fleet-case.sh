@@ -2,7 +2,7 @@
 set -euo pipefail
 
 CASE_ID="${1:?usage: run-gcp-fleet-case.sh <case-id>}"
-OUT_DIR="/workspace/out"
+OUT_DIR="/out"
 mkdir -p "${OUT_DIR}"
 
 export DEBIAN_FRONTEND=noninteractive
