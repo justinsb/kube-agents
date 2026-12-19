@@ -7889,9 +7889,6 @@ func buildA2AGatewayDeployment(agent *agentv1alpha1.PlatformAgent) *appsv1.Deplo
 	var injectVolumes []corev1.Volume
 	var podAnnotations map[string]string
 	if a2aInjectBackendEnabled() {
-		podAnnotations = map[string]string{
-			a2aInjectPrincipalMapHashAnnotation: a2aInjectPrincipalMapHash(agent),
-		}
 		injectEnv = []corev1.EnvVar{
 			{Name: a2aInjectListenEnvVar, Value: fmt.Sprintf("%s:%d", a2aInjectListenHost, a2aInjectPort)},
 			// The door's own map, beside the chat one rather than over it:
@@ -7908,6 +7905,9 @@ func buildA2AGatewayDeployment(agent *agentv1alpha1.PlatformAgent) *appsv1.Deplo
 				LocalObjectReference: corev1.LocalObjectReference{Name: a2aInjectName(agent)},
 				Key:                  a2aInjectTokenKey,
 			}}},
+		}
+		podAnnotations = map[string]string{
+			a2aInjectPrincipalMapHashAnnotation: a2aInjectPrincipalMapHash(agent),
 		}
 		injectPorts = []corev1.ContainerPort{{Name: "inject", ContainerPort: a2aInjectPort}}
 		injectMounts = []corev1.VolumeMount{{
