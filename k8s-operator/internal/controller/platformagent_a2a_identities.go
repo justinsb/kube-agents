@@ -226,13 +226,13 @@ func withTasksFixedDurableDeny(base []string) []string {
 func a2aCapBucketReadDeny() (publish, subscribe []string) {
 	stream := "KV_" + a2aCapBucket
 	return []string{
-		"$JS.API.*.*." + stream,
-		"$JS.API.*.*." + stream + ".>",
-		"$JS.API.*.*.*." + stream,
-		"$JS.API.*.*.*." + stream + ".>",
-	}, []string{
-		"$KV." + a2aCapBucket + ".>",
-	}
+			"$JS.API.*.*." + stream,
+			"$JS.API.*.*." + stream + ".>",
+			"$JS.API.*.*.*." + stream,
+			"$JS.API.*.*.*." + stream + ".>",
+		}, []string{
+			"$KV." + a2aCapBucket + ".>",
+		}
 }
 
 // a2aCapBucket is the KV bucket the capability chain lives in, created by the
@@ -383,6 +383,14 @@ const (
 	// alone may publish it and gateway alone may subscribe to it. Its
 	// publisher and subscriber land with #4457.
 	a2aConsoleConfirmSubject = "chat.console.*.confirm"
+
+	// The room-workspace route (a2a/lib/room_workspace.go,
+	// a2a/gateway/room_workspace.go): each session pod publishes asks on
+	// workspace.session.ask.<pod> and subscribes to its own reply namespace
+	// workspace.session.reply.<pod>.>; the gateway subscribes to the asks and
+	// publishes the answers. Both are outside a2a.*, beyond every a2a.> grant.
+	a2aRoomWorkspaceAskWildcard   = "workspace.session.ask.*"
+	a2aRoomWorkspaceReplyWildcard = "workspace.session.reply.>"
 
 	// a2aBusUserEnv carries a2aAgentBusUser into the agent container. Not a
 	// credential: it selects the inbox prefix the client pins, and the grants
@@ -725,6 +733,9 @@ func gatewayIdentity(agent *agentv1alpha1.PlatformAgent, ns string) a2aIdentity 
 		// An event trigger's finished runs (a2a/gateway/event_reports.go),
 		// the bucket's data plane; its JetStream grants are a2aGatewayJetStreamGrants'.
 		"$KV.EVENT_REPORTS.>",
+		// Per-room persistent workspace archives (a2a/gateway/room_workspace.go),
+		// the bucket's data plane; its JetStream grants are a2aGatewayJetStreamGrants'.
+		"$KV.ROOM_WORKSPACES.>",
 		// The console adapter's notices (spec-chatops-gateway.md, "The
 		// console adapter"): core NATS, one subject per conversation.
 		"chat.console.*.out",
@@ -782,6 +793,11 @@ func gatewayIdentity(agent *agentv1alpha1.PlatformAgent, ns string) a2aIdentity 
 		// piece 4): the gateway is the one writer, and the broker identity
 		// the one reader (brokerBusIdentity).
 		a2aScheduleReplyWildcard,
+		// The answer to a session pod's room workspace ask
+		// (a2a/gateway/room_workspace.go): the gateway is the one writer, and
+		// the callout lets each pod read only its own
+		// workspace.session.reply.<pod>.>.
+		a2aRoomWorkspaceReplyWildcard,
 	}
 	publish = append(publish, a2aGatewayJetStreamGrants()...)
 	// The profile cards' start-up read (a2a/gateway/profiledir.go): the
@@ -830,8 +846,9 @@ func gatewayIdentity(agent *agentv1alpha1.PlatformAgent, ns string) a2aIdentity 
 			"KV_SCHEDULED_REPORTS and KV_EVENT_REPORTS, unattended runs' reports,\n" +
 			"which the console's report channels list; INFO and DIRECT.GET on\n" +
 			"KV_SCHEDULE_THREADS, a schedule's thread for the day, on\n" +
-			"KV_NOTIFY_THREADS, the threads its keyed notify posts opened, and on\n" +
-			"KV_SCHEDULE_PROPOSALS, a schedule proposal awaiting its confirm.\n" +
+			"KV_NOTIFY_THREADS, the threads its keyed notify posts opened, on\n" +
+			"KV_SCHEDULE_PROPOSALS, a schedule proposal awaiting its confirm, and\n" +
+			"on KV_ROOM_WORKSPACES, per-room persistent workspace archives.\n" +
 			"So no STREAM.DELETE, PURGE,\n" +
 			"UPDATE or MSG.DELETE on any stream - one STREAM.DELETE.TASKS here\n" +
 			"used to destroy every task's history and the five consumers on it -\n" +
@@ -898,6 +915,11 @@ func gatewayIdentity(agent *agentv1alpha1.PlatformAgent, ns string) a2aIdentity 
 			// one subject per calling pod. The broker identity is the one
 			// writer (brokerBusIdentity).
 			a2aScheduleAskWildcard,
+			// Session pods' room workspace hydrate/flush asks
+			// (a2a/gateway/room_workspace.go). The callout binds each pod to
+			// its own workspace.session.ask.<pod>, so the token names the
+			// caller.
+			a2aRoomWorkspaceAskWildcard,
 			"_INBOX.gateway.>",
 		},
 		// Defence in depth rather than a live subtraction. This deny was
@@ -965,7 +987,7 @@ func provisionIdentity(agent *agentv1alpha1.PlatformAgent, ns string) a2aIdentit
 		// principal create a
 		// consumer that delivers TASKS into its own inbox, and delete any
 		// stream on the bus. It provisions - it creates the six streams
-		// and eleven buckets, idempotently, with an info-then-add - so it
+		// and twelve buckets, idempotently, with an info-then-add - so it
 		// needs CREATE and INFO on exactly those and nothing else. A KV
 		// bucket is a stream named KV_<bucket>, which is why those appear
 		// in stream form.
@@ -1009,6 +1031,7 @@ func provisionIdentity(agent *agentv1alpha1.PlatformAgent, ns string) a2aIdentit
 			"$JS.API.STREAM.CREATE.KV_NOTIFY_THREADS",
 			"$JS.API.STREAM.CREATE.KV_SCHEDULE_PROPOSALS",
 			"$JS.API.STREAM.CREATE.KV_EVENT_REPORTS",
+			"$JS.API.STREAM.CREATE.KV_ROOM_WORKSPACES",
 			"$JS.API.STREAM.INFO.TASKS",
 			"$JS.API.STREAM.INFO.DIRECTORY",
 			"$JS.API.STREAM.INFO.TOPICS-STATE",
@@ -1026,6 +1049,7 @@ func provisionIdentity(agent *agentv1alpha1.PlatformAgent, ns string) a2aIdentit
 			"$JS.API.STREAM.INFO.KV_NOTIFY_THREADS",
 			"$JS.API.STREAM.INFO.KV_SCHEDULE_PROPOSALS",
 			"$JS.API.STREAM.INFO.KV_EVENT_REPORTS",
+			"$JS.API.STREAM.INFO.KV_ROOM_WORKSPACES",
 			// The two TASKS durables it makes (#4173), as natscli's consumer
 			// add asks for them, 0.1.5 and 0.5.1 alike: INFO, then CREATE with
 			// the filter token for one filter and without it for two. CREATE is

@@ -141,7 +141,13 @@ const (
 	// a2aEventReportsBucket is lib.EventReportsBucket: an event trigger's
 	// finished runs, written by the gateway alone.
 	a2aEventReportsBucket = "EVENT_REPORTS"
-	a2aKVStreamPrefix     = "KV_"
+	// a2aRoomWorkspacesBucket is lib.RoomWorkspacesBucket: opt-in per-room
+	// persistent workspace archives, written and read by the gateway alone.
+	a2aRoomWorkspacesBucket       = "ROOM_WORKSPACES"
+	a2aRoomWorkspacesMaxBytes     = 1073741824
+	a2aRoomWorkspacesMaxValueSize = 786432
+	a2aRoomWorkspacesTTL          = 720 * time.Hour
+	a2aKVStreamPrefix             = "KV_"
 
 	// a2aProfileSubmitStream holds the profiles' submissions, every subject
 	// under a2aProfileSubmitPrefix (lib.ProfileSubmitStream and
@@ -554,6 +560,11 @@ const (
 	// control, rendered at the gateway's default (a2aCardStopTimeout).
 	a2aCardStopEnvVar        = "A2A_CARD_STOP"
 	a2aCardStopTimeoutEnvVar = "A2A_CARD_STOP_TIMEOUT"
+	// a2aRoomWorkspaceEnvVar is a controller-read opt-in override forwarded to
+	// the gateway Deployment under the same name: whether qualifying chat room
+	// sessions hydrate and flush persistent workspace files through
+	// KV_ROOM_WORKSPACES. Off unless the operator carries an explicit "true".
+	a2aRoomWorkspaceEnvVar = "A2A_ROOM_WORKSPACE"
 	// a2aDelegationRoundsMaxEnvVar is a controller-read setting rendered onto
 	// the gateway under the same name: how many delegate requests one
 	// profile task may make (the gateway's delegation.rounds rule, #6789).
@@ -1708,6 +1719,15 @@ func a2aCardStop() string {
 	return "false"
 }
 
+// a2aRoomWorkspace renders "false" for anything but an explicit "true", as
+// a2aCardStop does: per-room workspaces are opt-in and a typo leaves them off.
+func a2aRoomWorkspace() string {
+	if os.Getenv(a2aRoomWorkspaceEnvVar) == "true" {
+		return "true"
+	}
+	return "false"
+}
+
 // a2aDelegationRoundsMax renders the gateway's A2A_DELEGATION_ROUNDS_MAX: the
 // operator's own setting when it is the supported value, and that value
 // otherwise. Unset, malformed and over the supported value all render 1;
@@ -2418,7 +2438,7 @@ var a2aProvisionedStreams = []string{
 	"KV_runtime-state", "KV_session-state", "KV_cap", "KV_feedback", "KV_people",
 	"KV_PROFILE_LEASES", "PROFILE_SUBMITS", "DISPATCH_STOPS", "KV_SCHEDULED_REPORTS",
 	"KV_SCHEDULE_THREADS", "KV_NOTIFY_THREADS", "KV_SCHEDULE_PROPOSALS",
-	"KV_EVENT_REPORTS",
+	"KV_EVENT_REPORTS", "KV_ROOM_WORKSPACES",
 }
 
 // a2aSeedJetStreamGrants is seed's publish allow-list for the JetStream API,
@@ -2808,6 +2828,7 @@ func a2aGatewayJetStreamGrants() []string {
 	kvNotifyThreads := a2aKVStreamPrefix + a2aNotifyThreadsBucket
 	kvScheduleProposals := a2aKVStreamPrefix + a2aScheduleProposalsBucket
 	kvEventReports := a2aKVStreamPrefix + a2aEventReportsBucket
+	kvRoomWorkspaces := a2aKVStreamPrefix + a2aRoomWorkspacesBucket
 	return []string{
 		"$JS.API.STREAM.INFO." + a2aTasksStream,
 		"$JS.API.CONSUMER.CREATE." + a2aTasksStream + ".>",
@@ -2842,6 +2863,8 @@ func a2aGatewayJetStreamGrants() []string {
 		"$JS.API.DIRECT.GET." + kvEventReports + ".>",
 		"$JS.API.CONSUMER.CREATE." + kvEventReports + ".>",
 		"$JS.API.CONSUMER.DELETE." + kvEventReports + ".*",
+		"$JS.API.STREAM.INFO." + kvRoomWorkspaces,
+		"$JS.API.DIRECT.GET." + kvRoomWorkspaces + ".>",
 	}
 }
 
@@ -3138,6 +3161,7 @@ accounts {
       { stream: "a2a.dispatch.*.*.*", accounts: [ APP ] }
       { stream: "a2a.cap.reply.>", accounts: [ APP ] }
       { stream: "credential.session.turnreply.>", accounts: [ APP ] }
+      { stream: "workspace.session.reply.>", accounts: [ APP ] }
       { stream: "chat.notify.reply.agent.>", accounts: [ APP ] }
       { stream: "chat.board", accounts: [ APP ] }
       { stream: "chat.incident", accounts: [ APP ] }
@@ -3156,6 +3180,7 @@ accounts {
       { stream: { account: APP, subject: "a2a.dispatch.*.*.*.lease" } }
       { stream: { account: APP, subject: "a2a.cap.verify.*" } }
       { stream: { account: APP, subject: "credential.session.turn.*" } }
+      { stream: { account: APP, subject: "workspace.session.ask.*" } }
       { stream: { account: APP, subject: "chat.notify.gchat" } }
       { stream: { account: APP, subject: "chat.notify.slack" } }
       { stream: { account: APP, subject: "chat.notify.teams" } }
@@ -3198,6 +3223,7 @@ accounts {
       { stream: "a2a.dispatch.*.*.*.lease", accounts: [ TRUSTED ] }
       { stream: "a2a.cap.verify.*", accounts: [ TRUSTED ] }
       { stream: "credential.session.turn.*", accounts: [ TRUSTED ] }
+      { stream: "workspace.session.ask.*", accounts: [ TRUSTED ] }
       { stream: "chat.notify.gchat", accounts: [ TRUSTED ] }
       { stream: "chat.notify.slack", accounts: [ TRUSTED ] }
       { stream: "chat.notify.teams", accounts: [ TRUSTED ] }
@@ -3224,6 +3250,7 @@ accounts {
       { stream: { account: TRUSTED, subject: "a2a.dispatch.*.*.*" } }
       { stream: { account: TRUSTED, subject: "a2a.cap.reply.>" } }
       { stream: { account: TRUSTED, subject: "credential.session.turnreply.>" } }
+      { stream: { account: TRUSTED, subject: "workspace.session.reply.>" } }
       { stream: { account: TRUSTED, subject: "chat.notify.reply.agent.>" } }
       { stream: { account: TRUSTED, subject: "chat.board" } }
       { stream: { account: TRUSTED, subject: "chat.incident" } }
@@ -4707,6 +4734,14 @@ $NATS kv info SCHEDULE_PROPOSALS >/dev/null 2>&1 || $NATS kv add SCHEDULE_PROPOS
 # SCHEDULED_REPORTS' for a cut report's JSON escaping, and 64MiB, about
 # 2,500 full-size records.
 $NATS kv info EVENT_REPORTS >/dev/null 2>&1 || $NATS kv add EVENT_REPORTS --history=1 --replicas="${STREAM_REPLICAS}" --storage=file --max-bucket-size=67108864 --max-value-size=262144 --ttl=336h
+
+# ROOM_WORKSPACES: per-room persistent workspace archives, opt-in behind
+# A2A_ROOM_WORKSPACE (a2a/gateway/room_workspace.go). Written and read only by
+# the gateway on behalf of attested session pods. History 1; a 30-day max age
+# drops inactive rooms, a value is capped at 768KiB (under NATS's 1MiB
+# max_payload with header headroom), and 1GiB holds over a thousand full-size
+# workspaces.
+$NATS kv info ROOM_WORKSPACES >/dev/null 2>&1 || $NATS kv add ROOM_WORKSPACES --history=1 --replicas="${STREAM_REPLICAS}" --storage=file --max-bucket-size=1073741824 --max-value-size=786432 --ttl=720h
 
 # PROFILE_SUBMITS: new tasks for AgentProfiles, one subject per task
 # (a2a.submit.<profile>.<tier>.<kind>.<task>), published by the gateway and
@@ -8262,6 +8297,10 @@ func buildA2AGatewayDeployment(agent *agentv1alpha1.PlatformAgent) *appsv1.Deplo
 		// Deployment sees the bound, and lifting it is an
 		// edit to a value already there.
 		{Name: a2aDelegationRoundsMaxEnvVar, Value: a2aDelegationRoundsMax()},
+		// Opt-in per-room persistent workspace files backed by
+		// KV_ROOM_WORKSPACES, rendered explicitly at its default (off)
+		// like A2A_CARD_STOP above.
+		{Name: a2aRoomWorkspaceEnvVar, Value: a2aRoomWorkspace()},
 		// The namespace from the downward API, not a baked
 		// default: the boot-time owner resolution below
 		// reads the gateway's own Deployment in THIS

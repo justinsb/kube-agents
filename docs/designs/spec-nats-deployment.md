@@ -699,6 +699,14 @@ Eleven KV buckets ride the same JetStream deployment:
   writer by grant, with STREAM.INFO, DIRECT.GET, and CONSUMER.CREATE and CONSUMER.DELETE on
   `KV_EVENT_REPORTS`, for the console's `#alerts` read. A 14-day max age (`--ttl=336h`), a 256KiB value cap and a 64MiB bucket cap.
   Provision and seed hold CREATE and INFO on it for the info-then-add guard.
+- `ROOM_WORKSPACES` - opt-in per-room persistent workspace archives (`tar.gz`) shared across
+  threads of the same chat room (Slack channel/DM, Google Chat space, or Microsoft Teams
+  channel) when `A2A_ROOM_WORKSPACE=true`. Keyed by a deterministic hash of the normalized
+  room key. The gateway is its only reader and writer by grant, with STREAM.INFO and
+  DIRECT.GET on `KV_ROOM_WORKSPACES` and no consumer verb: session pods never touch the
+  bucket directly and instead ask the gateway over `workspace.session.ask.{pod}`. A 30-day
+  max age (`--ttl=720h`), a 768KiB value cap and a 1GiB bucket cap. Provision and seed hold
+  CREATE and INFO on it for the info-then-add guard.
 
 ## Accounts and connection-time authorization
 
