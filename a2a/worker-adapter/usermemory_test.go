@@ -73,7 +73,6 @@ echo '{"type":"result","text":"ok"}'
 }
 
 func TestUserMemory_FramesRecalledMemoriesOnUserTurnWithoutMutatingSystemPrompt(t *testing.T) {
-	t.Parallel()
 	const ask = "check my scratch cluster"
 	staticInstructions := []string{"You are the kube-agents session assistant."}
 	mem := lib.UserMemoryPayload{
@@ -105,11 +104,9 @@ func TestUserMemory_FramesRecalledMemoriesOnUserTurnWithoutMutatingSystemPrompt(
 }
 
 func TestUserMemory_AbsentOrEmptyLeavesPromptAlone(t *testing.T) {
-	t.Parallel()
 	const ask = "check cluster nodes"
 
 	t.Run("no userMemory part", func(t *testing.T) {
-		t.Parallel()
 		got, _ := openingPromptOf(t, "task-mem-absent", ask)
 		if got != ask {
 			t.Fatalf("opening prompt = %q, want %q", got, ask)
@@ -117,7 +114,6 @@ func TestUserMemory_AbsentOrEmptyLeavesPromptAlone(t *testing.T) {
 	})
 
 	t.Run("empty entries", func(t *testing.T) {
-		t.Parallel()
 		emptyPart := userMemoryPartForTest(t, lib.UserMemoryPayload{State: lib.UserMemoryStateAttributed})
 		got, logs := openingPromptOf(t, "task-mem-empty", ask, emptyPart)
 		if got != ask {
@@ -130,7 +126,6 @@ func TestUserMemory_AbsentOrEmptyLeavesPromptAlone(t *testing.T) {
 }
 
 func TestUserMemory_MalformedIsIgnoredAndLogged(t *testing.T) {
-	t.Parallel()
 	const ask = "check cluster status"
 	good := userMemoryPartForTest(t, lib.UserMemoryPayload{
 		State:   lib.UserMemoryStateSharedSpace,
@@ -154,7 +149,6 @@ func TestUserMemory_MalformedIsIgnoredAndLogged(t *testing.T) {
 	}
 	for name, parts := range cases {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			got, logs := openingPromptOf(t, "task-mem-bad", ask, parts...)
 			if got != ask {
 				t.Fatalf("malformed userMemory reached prompt: got %q, want %q", got, ask)
@@ -167,7 +161,6 @@ func TestUserMemory_MalformedIsIgnoredAndLogged(t *testing.T) {
 }
 
 func TestUserMemory_InjectedInstructionsStayInsideTheFrame(t *testing.T) {
-	t.Parallel()
 	const ask = "is payments-api healthy?"
 	mem := lib.UserMemoryPayload{
 		State: lib.UserMemoryStateAttributed,
@@ -193,7 +186,6 @@ func TestUserMemory_InjectedInstructionsStayInsideTheFrame(t *testing.T) {
 }
 
 func TestWithUserMemory_ComposesWithPushedReportAndPrimer(t *testing.T) {
-	t.Parallel()
 	const (
 		report = "node pool np-1 is at 95%"
 		ask    = "which pod is using the memory?"
