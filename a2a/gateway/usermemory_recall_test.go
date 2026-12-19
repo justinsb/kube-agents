@@ -395,11 +395,19 @@ func (f *fakeUserMemoryStore) Forget(context.Context, usermemory.Scope, string) 
 	return 0, errors.New("not implemented")
 }
 
+func (f *fakeUserMemoryStore) ForgetScoped(context.Context, usermemory.Scope, usermemory.NoteScope, string) (int, error) {
+	return 0, errors.New("not implemented")
+}
+
 func (f *fakeUserMemoryStore) ForgetAll(context.Context, usermemory.Scope) error {
 	return errors.New("not implemented")
 }
 
 func (f *fakeUserMemoryStore) List(context.Context, usermemory.Scope) ([]usermemory.Note, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (f *fakeUserMemoryStore) ListScoped(context.Context, usermemory.Scope, usermemory.NoteScope) ([]usermemory.Note, error) {
 	return nil, errors.New("not implemented")
 }
 
